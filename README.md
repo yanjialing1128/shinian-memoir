@@ -172,7 +172,7 @@ src-tauri/target/release/bundle/nsis/
 - [x] 标题生成
 - [x] 人物索引
 - [x] Tauri 桌面打包
-- [ ] 数据存储迁移到独立 Markdown 文件（当前使用 WebView2 本地存储）
+- [x] 数据存储为独立 Markdown 文件，带 YAML frontmatter
 
 ---
 
