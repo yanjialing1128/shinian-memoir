@@ -695,7 +695,11 @@ function renderBookPanel(): void {
 
 function markEditorDirty(): void {
   const status = editorSurface.querySelector<HTMLElement>('.editor-save-status');
-  if (status) status.textContent = '有未保存的修改';
+  if (status) {
+    status.dataset.state = 'dirty';
+    status.title = '有未保存的修改';
+    status.textContent = '';
+  }
 }
 
 function getEditorBody(): HTMLTextAreaElement | null {
@@ -713,7 +717,9 @@ function saveEditorDraft(): void {
   const timeText = timeInput.value.trim() || '时间待考';
   const body = bodyInput.value.trim();
   if (!title || !body) {
-    status.textContent = '标题和正文不能为空';
+    status.dataset.state = 'dirty';
+    status.title = '标题和正文不能为空';
+    status.textContent = '';
     return;
   }
 
@@ -731,7 +737,11 @@ function saveEditorDraft(): void {
     persist({ ...library, memories });
   }
 
-  status.textContent = `已保存 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
+  status.dataset.state = '';
+  void status.offsetWidth;
+  status.dataset.state = 'saved';
+  status.title = `已保存 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
+  status.textContent = '';
   refreshListView();
 }
 
@@ -804,7 +814,9 @@ function renderEditorSurface(): void {
   });
   const status = document.createElement('span');
   status.className = 'editor-save-status';
-  status.textContent = memory ? '已保存' : '新篇章';
+  status.dataset.state = 'saved';
+  status.title = memory ? '已保存' : '新篇章';
+  status.textContent = '';
   const save = document.createElement('button');
   save.type = 'submit';
   save.className = 'secondary-button';
@@ -1228,7 +1240,11 @@ editorDictation = createDictation({
     editorDictationBase = `${editorDictationBase}${text}`;
     body.value = editorDictationBase;
     body.dispatchEvent(new Event('input', { bubbles: true }));
-    if (status) status.textContent = '有未保存的修改';
+  if (status) {
+    status.dataset.state = 'dirty';
+    status.title = '有未保存的修改';
+    status.textContent = '';
+  }
   },
   onInterimText: (text) => {
     const body = getEditorBody();

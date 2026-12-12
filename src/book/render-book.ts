@@ -223,10 +223,18 @@ export function renderBookHtml(book: BookDocument): string {
       --wood: #8b6f47;
       --serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif;
       --sans: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-    }
+          --desk: #e6e1d9;
+      --page-line: #d9d3ca;
+      --toc-dot: #bdb5aa;
+      --toc-sub: #5f5a54;
+      --body-ink: #30302e;
+      --time-rule: #c8c0b6;
+      --print-paper: #ffffff;
+      --chapter-title-size: 20px;
+      --folio-size: 11px;}
     * { box-sizing: border-box; }
-    html { background: #e6e1d9; }
-    body { margin: 0; color: var(--ink); background: #e6e1d9; font-family: var(--serif); }
+    html { background: var(--desk); }
+    body { margin: 0; color: var(--ink); background: var(--desk); font-family: var(--serif); }
     .book { width: 148mm; margin: 0 auto; background: var(--paper); }
     .book-page {
       position: relative;
@@ -235,10 +243,10 @@ export function renderBookHtml(book: BookDocument): string {
       min-height: 210mm;
       flex-direction: column;
       padding: 20mm 22mm;
-      border-bottom: 1px solid #d9d3ca;
+      border-bottom: 1px solid var(--page-line);
       background: var(--paper);
     }
-    .folio { margin-top: auto; padding-top: 8mm; color: var(--muted); font-family: Georgia, serif; font-size: 8pt; text-align: center; }
+    .folio { margin-top: auto; padding-top: 8mm; color: var(--muted); font-family: Georgia, serif; font-size: var(--folio-size); text-align: center; }
     .cover { border-top: 6px solid var(--wood); }
     .cover__top { display: flex; justify-content: space-between; color: var(--wood); font-family: var(--sans); font-size: 8pt; letter-spacing: .12em; }
     .cover__middle { margin: auto 0; }
@@ -262,23 +270,24 @@ export function renderBookHtml(book: BookDocument): string {
     .contents__chapter { padding: 6mm 0; border-bottom: 1px solid var(--rule); break-inside: avoid; }
     .contents a { display: grid; grid-template-columns: minmax(0, 1fr) 8mm; align-items: end; gap: 3mm; color: inherit; font-size: 9pt; line-height: 1.65; text-decoration: none; }
     .contents a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .contents a i { border-bottom: 1px dotted #bdb5aa; }
+    .contents a i { border-bottom: 1px dotted var(--toc-dot); }
     .contents a b { color: var(--muted); font-family: Georgia, serif; font-size: 8pt; font-weight: 400; text-align: right; }
     .contents__chapter-title { margin-bottom: 2mm; font-weight: 600; }
-    .contents ol a { padding-left: 5mm; color: #5f5a54; }
+    .contents ol a { padding-left: 5mm; color: var(--toc-sub); }
     .text-page { padding-top: 24mm; }
-    .text-page__body, .essay__body { color: #30302e; font-size: 10.5pt; line-height: 1.65; text-align: justify; }
+    .text-page__body, .essay__body { color: var(--body-ink); font-size: 10.5pt; line-height: 1.65; text-align: justify; }
     .text-page__body p, .essay__body p { margin: 0; text-indent: 2em; orphans: 2; widows: 2; }
     .chapter-opener { justify-content: center; }
     .chapter__number { margin: 0; color: var(--wood); font-family: var(--sans); font-size: 8pt; letter-spacing: .12em; }
     .chapter__header h2 { margin-top: 5mm; }
+    .chapter-opener h2 { font-size: var(--chapter-title-size); font-weight: 500; }
     .chapter__period { margin: -8mm 0 8mm; color: var(--muted); font-family: var(--sans); font-size: 8pt; }
     .chapter__intro { max-width: 82mm; margin: 0; color: var(--muted); font-size: 9.5pt; line-height: 1.7; }
     .essay__header { margin-bottom: 9mm; break-after: avoid; }
     .essay__number { margin: 0 0 2mm; color: var(--wood); font-family: var(--sans); font-size: 7.5pt; letter-spacing: .1em; }
     .essay h3 { margin: 0; font-size: 14pt; font-weight: 500; line-height: 1.45; }
     .essay__time { display: flex; flex-wrap: wrap; gap: 2mm; margin: 3mm 0 0; color: var(--muted); font-family: var(--sans); font-size: 8pt; }
-    .essay__time i { width: 5mm; height: 1px; align-self: center; background: #c8c0b6; }
+    .essay__time i { width: 5mm; height: 1px; align-self: center; background: var(--time-rule); }
     .index-page__intro { margin: -7mm 0 8mm; color: var(--muted); font-size: 9pt; line-height: 1.7; }
     .people-index { margin: 0; padding: 0; list-style: none; }
     .people-index li { display: grid; grid-template-columns: 24mm 1fr; gap: 4mm; padding: 2.5mm 0; border-bottom: 1px solid var(--rule); font-size: 9pt; line-height: 1.65; }
@@ -290,8 +299,13 @@ export function renderBookHtml(book: BookDocument): string {
       .cover { min-height: 620px; }
     }
     @media print {
-      html, body { background: #fff; }
+      html, body { background: var(--print-paper); }
       body > :not(.book) { display: none !important; }
+      .section-mark,
+      .cover__top,
+      .cover__bottom,
+      .essay__time i,
+      .book svg { display: none !important; }
       .book { width: auto; margin: 0; }
       .book-page { width: auto; min-height: 0; padding: 0; border: 0; background: transparent; }
       .cover { height: 170mm; border-top-width: 4px; }
