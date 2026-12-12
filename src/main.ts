@@ -1,6 +1,8 @@
 import './style.css';
-import { bookFileName, buildBook, renderBookHtml, type BookDocument } from './book';
-import { createEpubBlob } from './book/export-epub';
+import { bookFileName, renderBookHtml } from './book/render-book';
+import { buildBook, type BookDocument } from './book/build-book';
+import { SaveQueue } from './storage/save-queue';
+import { planRestore, readBackup } from './storage/restore';
 import {
   generateTitle,
   importDocumentFiles,
@@ -28,11 +30,11 @@ import {
 } from './storage/memory-store';
 import {
   createLibraryRepository,
-  type LibraryRepository,
+  orderedMemories,
 } from './storage/library-repository';
-import { parseTime, sortMemories, type TimePrecision } from './time';
+import { academicStageLabel, parseTime, type TimePrecision } from './time';
 
-let parseOptions = { middleSchoolStartYear: 2003 };
+
 
 function requireElement<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -43,7 +45,6 @@ function requireElement<T extends Element>(selector: string): T {
 }
 
 let library: LibraryState = createEmptyLibraryState();
-let repository: LibraryRepository | null = null;
 let importDrafts: readonly ImportedDocumentDraft[] = [];
 let currentBook: BookDocument | null = null;
 let draggedMemoryId: string | null = null;
@@ -64,14 +65,11 @@ let backupRunning = false;
 let dictationBaseText = '';
 let dictationInterim = '';
 let editorDictationBase = '';
-let editorInterim = '';
 let selectedMemoryId: string | null = library.memories[0]?.id ?? null;
 let isCreatingMemory = false;
 const timelineSelection = new Set<string>();
 
 const fileInput = requireElement<HTMLInputElement>('#file-input');
-const dropFileInput = requireElement<HTMLInputElement>('#drop-file-input');
-const importButton = requireElement<HTMLButtonElement>('#import-button');
 const dropImportButton = requireElement<HTMLButtonElement>('#drop-import-button');
 const dropZone = requireElement<HTMLDivElement>('#drop-zone');
 const manualAddButton = requireElement<HTMLButtonElement>('#manual-add-button');
@@ -135,11 +133,13 @@ const bookSelectionList = requireElement<HTMLDivElement>('#book-selection-list')
 const dataSearchInput = requireElement<HTMLInputElement>('#data-search-input');
 const dataSearchResults = requireElement<HTMLDivElement>('#data-search-results');
 
+let toastTimer: number | undefined;
 function showToast(message: string, tone: 'normal' | 'error' | 'success' = 'normal'): void {
   toast.textContent = message;
   toast.dataset.tone = tone;
   toast.classList.add('is-visible');
-  window.setTimeout(() => toast.classList.remove('is-visible'), 2800);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 3600);
 }
 
 function downloadBlob(blob: Blob, fileName: string): void {
@@ -157,16 +157,14 @@ function updateBackupStatus(message: string, tone: 'normal' | 'error' | 'success
   forgetBackupButton.classList.toggle('is-hidden', !backupDirectory);
 }
 
-function getTimelineMemories(): readonly MemoryEntry[] {
-  if (library.orderMode === 'auto') {
-    return sortMemories(library.memories, parseOptions).map((entry) => entry.item);
-  }
+let timelineCache: { state: LibraryState; ordered: readonly MemoryEntry[] } | undefined;
 
-  return [...library.memories].sort((left, right) => {
-    const leftOrder = left.manualOrder ?? Number.MAX_SAFE_INTEGER;
-    const rightOrder = right.manualOrder ?? Number.MAX_SAFE_INTEGER;
-    return leftOrder - rightOrder || left.createdAt.localeCompare(right.createdAt);
-  });
+function getTimelineMemories(): readonly MemoryEntry[] {
+  if (!timelineCache || timelineCache.state.memories !== library.memories ||
+      timelineCache.state.orderMode !== library.orderMode || timelineCache.state.school !== library.school) {
+    timelineCache = { state: library, ordered: orderedMemories(library) };
+  }
+  return timelineCache.ordered;
 }
 
 function scheduleDirectoryBackup(): void {
@@ -176,16 +174,20 @@ function scheduleDirectoryBackup(): void {
 }
 
 async function runDirectoryBackup(): Promise<void> {
-  if (!backupDirectory || backupRunning) return;
+  if (!backupDirectory) return;
+  if (backupRunning) { backupPending = true; return; }
+  const directory = backupDirectory;
   backupRunning = true;
   updateBackupStatus('自动备份：正在写入……');
   try {
-    const granted = await ensureDirectoryPermission(backupDirectory, false);
+    const granted = await ensureDirectoryPermission(directory, false);
+    if (backupDirectory !== directory) return;
     if (!granted) {
       updateBackupStatus('自动备份：需要重新授权文件夹', 'error');
       return;
     }
-    const count = await writeDirectoryBackup(backupDirectory, library, getTimelineMemories());
+    const count = await writeDirectoryBackup(directory, library, getTimelineMemories());
+    if (backupDirectory !== directory) return;
     const time = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     updateBackupStatus(`自动备份：${backupDirectory.name} · ${count} 篇 · ${time}`, 'success');
   } catch (error) {
@@ -193,51 +195,89 @@ async function runDirectoryBackup(): Promise<void> {
     updateBackupStatus(`自动备份：${message}`, 'error');
   } finally {
     backupRunning = false;
+    if (backupPending) { backupPending = false; scheduleDirectoryBackup(); }
+  }
+}
+
+const app = requireElement<HTMLElement>('#app');
+const storageNotice = requireElement<HTMLElement>('#storage-notice');
+const retryButton = requireElement<HTMLButtonElement>('#retry-save');
+const middleYear = requireElement<HTMLInputElement>('#middle-year');
+const highYear = requireElement<HTMLInputElement>('#high-year');
+let saves: SaveQueue | null = null;
+let backupPending = false;
+let dirty = false;
+let composing = false;
+let autosaveTimer: number | undefined;
+const draftKey = 'shinian-memoir:writing-draft:v1';
+
+function showStorageError(message: string): void {
+  storageNotice.hidden = !message;
+  requireElement<HTMLElement>('#storage-message').textContent = message;
+  retryButton.textContent = saves ? '重试保存' : '重新加载';
+}
+
+function saveStateChanged(): void {
+  if (!saves) return;
+  const failed = saves.error;
+  showStorageError(failed ? '更改尚未保存。' + failed.message : '');
+  if (!dirty) {
+    if (failed) editorStatus('error', '保存失败');
+    else if (saves.busy) editorStatus('saving', '保存中…');
+    else if (selectedMemoryId) editorStatus('saved', '已保存');
+  }
+  if (!saves.busy && !failed) {
+    if (!dirty) clearDraft();
+    scheduleDirectoryBackup();
   }
 }
 
 function persist(nextLibrary: LibraryState): boolean {
-  if (!repository) {
-    showToast('本地数据仍在初始化，请稍后再试。', 'error');
-    return false;
-  }
+  if (!saves) return false;
   library = nextLibrary;
-  void repository
-    .save(nextLibrary)
-    .then(() => scheduleDirectoryBackup())
-    .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : '写入本地数据失败。';
-      showToast(message, 'error');
-    });
+  saves.push(library);
   return true;
 }
 
+function fillSettings(): void {
+  bookTitleInput.value = library.book.title;
+  bookSubtitleInput.value = library.book.subtitle;
+  bookAuthorInput.value = library.book.author;
+  bookPrefaceInput.value = library.book.preface;
+  bookAfterwordInput.value = library.book.afterword;
+  chapterModeSelect.value = library.book.chapterMode;
+  middleYear.value = String(library.school.middleSchoolStartYear);
+  highYear.value = String(library.school.highSchoolStartYear);
+}
+
 async function initializeStorage(): Promise<void> {
+  app.inert = true;
   try {
-    repository = await createLibraryRepository();
+    const repository = await createLibraryRepository();
     const loaded = await repository.load();
     library = loaded.state;
-    parseOptions = {
-      middleSchoolStartYear: loaded.middleSchoolStartYear,
-    };
-    selectedMemoryId = library.memories[0]?.id ?? null;
-    bookTitleInput.value = library.book.title;
-    bookSubtitleInput.value = library.book.subtitle;
-    bookAuthorInput.value = library.book.author;
-    bookPrefaceInput.value = library.book.preface;
-    bookAfterwordInput.value = library.book.afterword;
-    chapterModeSelect.value = library.book.chapterMode;
+    selectedMemoryId = getTimelineMemories()[0]?.id ?? null;
+    fillSettings();
+    saves = new SaveQueue(state => repository.save(state), saveStateChanged);
+    requireElement<HTMLElement>('#storage-description').textContent = repository.kind === 'tauri'
+      ? '桌面版将每篇回忆保存为独立 Markdown 文件。数据位于本机应用数据目录 com.shinian.memoir，书籍设置保存在 meta.json。'
+      : '网页版将篇目保存在当前浏览器中。清理网站数据前，请先导出 ZIP 备份。';
     renderWorkspace();
-    if (loaded.migratedCount > 0) {
-      showToast(`已迁移 ${loaded.migratedCount} 篇到本地文件`, 'success');
-    }
+    restoreDraft();
+    if (loaded.migratedCount > 0) showToast('已迁移 ' + loaded.migratedCount + ' 篇到本地文件', 'success');
+    app.inert = false;
   } catch (error) {
-    const message = error instanceof Error ? error.message : '无法初始化本地数据。';
-    showToast(message, 'error');
-    renderWorkspace();
+    saves = null;
+    showStorageError(error instanceof Error ? error.message : '无法读取本地数据。');
+    return;
   }
-  await initializeBackup();
+  await initializeBackup().catch(() => updateBackupStatus('自动备份未连接，请重新选择文件夹。', 'error'));
 }
+
+retryButton.addEventListener('click', () => {
+  if (saves) saves.push(library);
+  else location.reload();
+});
 
 async function initializeBackup(): Promise<void> {
   if (!supportsDirectoryBackup()) {
@@ -324,7 +364,7 @@ function renderTimePreview(container: HTMLElement, rawText: string): void {
     container.append(dot, '输入时间后显示识别结果。');
     return;
   }
-  const parsed = parseTime(rawText, parseOptions);
+  const parsed = parseTime(rawText, library.school);
   const badge = document.createElement('span');
   badge.className = 'time-preview__badge';
   if (!parsed.resolved) {
@@ -341,7 +381,6 @@ function renderTimePreview(container: HTMLElement, rawText: string): void {
 }
 function setBookSettings(changes: Partial<LibraryState['book']>): void {
   persist({ ...library, book: { ...library.book, ...changes } });
-  renderBookPanel();
 }
 
 function createActionButton(label: string, action: string, extraClass = ''): HTMLButtonElement {
@@ -354,12 +393,11 @@ function createActionButton(label: string, action: string, extraClass = ''): HTM
 }
 
 function createEntryCard(memory: MemoryEntry, position: number, manualMode: boolean): HTMLElement {
-  const parsed = parseTime(memory.timeText, parseOptions);
   const searchTerm = searchInput.value.trim();
   const card = document.createElement('article');
   card.className = 'entry-card';
   card.dataset.id = memory.id;
-  card.draggable = true;
+  card.draggable = !searchTerm;
   card.classList.toggle('is-active', memory.id === selectedMemoryId);
 
   const order = document.createElement('div');
@@ -412,21 +450,18 @@ function createEntryCard(memory: MemoryEntry, position: number, manualMode: bool
     actions.append(up, down);
   }
   actions.append(createActionButton('编辑', 'edit'), createActionButton('删除', 'delete', 'entry-action--danger'));
-  top.append(selectionLabel, titleWrap, actions);
+  top.append(titleWrap, selectionLabel, actions);
 
   const meta = document.createElement('div');
   meta.className = 'entry-card__meta';
   const rawTime = document.createElement('span');
   rawTime.className = 'raw-time';
-  rawTime.textContent = `原写法：${memory.timeText}`;
-  const normalizedTime = document.createElement('span');
-  normalizedTime.className = parsed.resolved ? 'normalized-time' : 'normalized-time normalized-time--unknown';
-  normalizedTime.textContent = parsed.resolved ? parsed.normalized : '未识别';
-  meta.append(rawTime, normalizedTime);
+  rawTime.textContent = memory.timeText;
+  meta.append(rawTime);
   if (memory.bookGroup) {
     const group = document.createElement('span');
     group.className = 'group-badge';
-    group.textContent = `分组：${memory.bookGroup}`;
+    group.textContent = memory.bookGroup;
     meta.append(group);
   }
   if (memory.sourceFileName) {
@@ -438,7 +473,7 @@ function createEntryCard(memory: MemoryEntry, position: number, manualMode: bool
 
   const body = document.createElement('p');
   body.className = 'entry-card__excerpt';
-  appendHighlightedText(body, excerptAround(memory.body, searchTerm), searchTerm);
+  if (searchTerm) appendHighlightedText(body, excerptAround(memory.body, searchTerm), searchTerm);
 
   content.append(top, meta, body);
   card.append(order, dragHandle, content);
@@ -450,7 +485,7 @@ function renderEntryList(): void {
   const term = searchInput.value.trim();
   entryList.replaceChildren();
   librarySummary.textContent = `${library.memories.length} 篇 · 已选 ${library.memories.filter((item) => item.includedInBook).length} 篇`;
-  searchStatus.textContent = term ? `${visible.length} 个搜索结果` : '输入关键词全文搜索';
+  searchStatus.textContent = term ? `${visible.length} 个搜索结果` : '';
 
   if (visible.length === 0) {
     const empty = document.createElement('div');
@@ -477,17 +512,15 @@ function timelineGroupFor(memory: MemoryEntry): { readonly key: string; readonly
     return { key: `group-${title}`, title };
   }
 
-  const parsed = parseTime(memory.timeText, parseOptions);
+  const parsed = parseTime(memory.timeText, library.school);
   if (!parsed.resolved || !parsed.range) return { key: 'unknown', title: '时间待考' };
   const date = new Date(parsed.range.midDay * 86_400_000);
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth() + 1;
   if (mode === 'year') return { key: `year-${year}`, title: `${year}年` };
 
-  const startYear = month >= 8 ? year : year - 1;
-  const gradeIndex = startYear - parseOptions.middleSchoolStartYear;
-  const grades = ['初一', '初二', '初三', '高一', '高二', '高三'];
-  const grade = grades[gradeIndex];
+  const startYear = month >= 9 ? year : year - 1;
+  const grade = academicStageLabel(startYear, library.school);
   return {
     key: `stage-${startYear}`,
     title: grade ? `${grade} · ${startYear}—${startYear + 1}` : `${startYear}—${startYear + 1} 学年`,
@@ -536,7 +569,7 @@ function createTimelineDragHandle(enabled: boolean): HTMLButtonElement {
 }
 
 function createTimelineRow(memory: MemoryEntry): HTMLElement {
-  const parsed = parseTime(memory.timeText, parseOptions);
+  const parsed = parseTime(memory.timeText, library.school);
   const row = document.createElement('article');
   const manualMode = library.orderMode === 'manual';
   row.className = manualMode ? 'timeline-row is-manual' : 'timeline-row';
@@ -550,6 +583,7 @@ function createTimelineRow(memory: MemoryEntry): HTMLElement {
   const select = document.createElement('input');
   select.type = 'checkbox';
   select.dataset.role = 'timeline-select';
+  select.setAttribute('aria-label', '选择《' + memory.title + '》');
   select.checked = timelineSelection.has(memory.id);
   selectLabel.append(select);
 
@@ -568,7 +602,7 @@ function createTimelineRow(memory: MemoryEntry): HTMLElement {
     rawTimeLabel.textContent = rawTime;
     const precisionLabel = document.createElement('span');
     precisionLabel.className = 'timeline-row__precision';
-    precisionLabel.textContent = timelinePrecisionLabel(parsed.precision);
+    precisionLabel.textContent = parsed.resolved ? parsed.normalized : timelinePrecisionLabel(parsed.precision);
     meta.append(rawTimeLabel, precisionLabel);
   }
   main.append(title, meta);
@@ -661,6 +695,7 @@ function renderBookSelectionList(): void {
     include.type = 'checkbox';
     include.checked = memory.includedInBook;
     include.dataset.role = 'book-select';
+    include.setAttribute('aria-label', '收录《' + memory.title + '》');
     includeLabel.append(include);
     const title = document.createElement('span');
     title.className = 'book-selection-row__title';
@@ -679,6 +714,10 @@ function renderBookSelectionList(): void {
     down.className = 'entry-action';
     down.dataset.action = 'book-move-down';
     down.textContent = '↓';
+    up.disabled = index === 0;
+    down.disabled = index === memories.length - 1;
+    up.setAttribute('aria-label', '上移《' + memory.title + '》');
+    down.setAttribute('aria-label', '下移《' + memory.title + '》');
     controls.append(up, down);
     row.append(includeLabel, title, time, controls);
     bookSelectionList.append(row);
@@ -693,56 +732,134 @@ function renderBookPanel(): void {
   renderBookSelectionList();
 }
 
-function markEditorDirty(): void {
+function editorStatus(state: string, text: string): void {
   const status = editorSurface.querySelector<HTMLElement>('.editor-save-status');
-  if (status) {
-    status.dataset.state = 'dirty';
-    status.title = '有未保存的修改';
-    status.textContent = '';
-  }
+  if (!status) return;
+  status.dataset.state = state;
+  status.textContent = text;
 }
 
 function getEditorBody(): HTMLTextAreaElement | null {
   return editorSurface.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
 }
 
-function saveEditorDraft(): void {
-  const titleInput = editorSurface.querySelector<HTMLInputElement>('input[name="title"]');
-  const timeInput = editorSurface.querySelector<HTMLInputElement>('input[name="timeText"]');
-  const bodyInput = getEditorBody();
-  const status = editorSurface.querySelector<HTMLElement>('.editor-save-status');
-  if (!titleInput || !timeInput || !bodyInput || !status) return;
+function draftValues() {
+  const title = editorSurface.querySelector<HTMLInputElement>('[name="title"]')?.value ?? '';
+  const timeText = editorSurface.querySelector<HTMLInputElement>('[name="timeText"]')?.value ?? '';
+  return { id: selectedMemoryId, title, timeText, body: getEditorBody()?.value ?? '' };
+}
 
-  const title = titleInput.value.trim();
-  const timeText = timeInput.value.trim() || '时间待考';
-  const body = bodyInput.value.trim();
-  if (!title || !body) {
-    status.dataset.state = 'dirty';
-    status.title = '标题和正文不能为空';
-    status.textContent = '';
+function clearDraft(): void {
+  try { localStorage.removeItem(draftKey); } catch { /* storage can be unavailable */ }
+}
+
+function rememberDraft(): boolean {
+  try {
+    localStorage.setItem(draftKey, JSON.stringify(draftValues()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function restoreDraft(): void {
+  let draft: ReturnType<typeof draftValues>;
+  try { draft = JSON.parse(localStorage.getItem(draftKey) ?? 'null'); } catch { return; }
+  if (!draft || typeof draft.title !== 'string' || typeof draft.body !== 'string' ||
+      typeof draft.timeText !== 'string') return;
+  const original = library.memories.find(memory => memory.id === draft.id);
+  if (original && original.title === draft.title.trim() && original.body === draft.body.trim() &&
+      original.timeText === (draft.timeText.trim() || '时间待考')) {
+    clearDraft();
     return;
   }
-
-  if (isCreatingMemory || !selectedMemoryId) {
-    const memory = createMemory({ title, timeText, body, titleOrigin: 'manual' });
-    selectedMemoryId = memory.id;
-    isCreatingMemory = false;
-    persist({ ...library, memories: [...library.memories, memory] });
-  } else {
-    const memories = library.memories.map((memory) =>
-      memory.id === selectedMemoryId
-        ? updateMemory(memory, { title, timeText, body, titleOrigin: title === memory.title ? memory.titleOrigin : 'manual' })
-        : memory,
-    );
-    persist({ ...library, memories });
+  // Recovery is intentionally a separate draft, never overwrite an existing file on launch.
+  isCreatingMemory = true;
+  selectedMemoryId = null;
+  renderEditorSurface();
+  for (const key of ['title', 'timeText', 'body'] as const) {
+    requireElement<HTMLInputElement | HTMLTextAreaElement>('#editor-surface [name="' + key + '"]').value = draft[key];
   }
+  dirty = true;
+  updateWritingInfo();
+  renderEntryList();
+  editorStatus('dirty', '已恢复草稿 · 保存为新篇');
+  showToast('已找回未保存的内容，原篇目保留。');
+}
 
-  status.dataset.state = '';
-  void status.offsetWidth;
-  status.dataset.state = 'saved';
-  status.title = `已保存 · ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
-  status.textContent = '';
-  refreshListView();
+function updateWritingInfo(): void {
+  const count = editorSurface.querySelector<HTMLElement>('.writing-count');
+  if (count) count.textContent = (getEditorBody()?.value.replace(/\s/g, '').length ?? 0).toLocaleString('zh-CN') + ' 字';
+  const preview = editorSurface.querySelector<HTMLElement>('.time-preview');
+  const time = editorSurface.querySelector<HTMLInputElement>('.writing-time');
+  if (time && preview) {
+    preview.hidden = !time.value.trim();
+    if (!preview.hidden) renderTimePreview(preview, time.value);
+  }
+}
+
+function markEditorDirty(): void {
+  dirty = true;
+  updateWritingInfo();
+  window.clearTimeout(autosaveTimer);
+  if (composing) return;
+  const recoverable = rememberDraft();
+  editorStatus('dirty', recoverable ? '草稿暂存' : '尚未保存');
+  autosaveTimer = window.setTimeout(() => saveEditorDraft(true), 1100);
+}
+
+function saveEditorDraft(automatic = false): boolean {
+  window.clearTimeout(autosaveTimer);
+  if (!saves || composing) return false;
+  if (!dirty && selectedMemoryId) {
+    if (saves.error) saves.push(library);
+    return true;
+  }
+  const draft = draftValues();
+  const title = draft.title.trim();
+  const timeText = draft.timeText.trim() || '时间待考';
+  const body = draft.body.trim();
+  if (!title || !body) {
+    const hint = !title ? '请填写标题' : '请填写正文';
+    editorStatus('dirty', (rememberDraft() ? '草稿暂存 · ' : '未保存 · ') + hint);
+    if (!automatic) editorSurface.querySelector<HTMLElement>(!title ? '.writing-title' : '.writing-body')?.focus();
+    return false;
+  }
+  const previous = library.memories.find(memory => memory.id === selectedMemoryId);
+  const next = previous
+    ? updateMemory(previous, { title, timeText, body, titleOrigin: title === previous.title ? previous.titleOrigin : 'manual' })
+    : createMemory({ title, timeText, body, titleOrigin: 'manual' });
+  const memories = previous ? library.memories.map(item => item === previous ? next : item) : [...library.memories, next];
+  selectedMemoryId = next.id;
+  isCreatingMemory = false;
+  dirty = false;
+  rememberDraft();
+  editorStatus('saving', '保存中…');
+  persist({ ...library, memories });
+  const remove = editorSurface.querySelector<HTMLButtonElement>('.remove-writing');
+  if (remove) remove.hidden = false;
+  renderEntryList();
+  return true;
+}
+
+function leaveEditor(): boolean {
+  editorDictation?.stop();
+  if (!dirty || saveEditorDraft(true)) return true;
+  if (!window.confirm('标题或正文尚未写完。放弃这份未保存的修改吗？')) return false;
+  dirty = false;
+  clearDraft();
+  isCreatingMemory = false;
+  selectedMemoryId ??= getTimelineMemories()[0]?.id ?? null;
+  renderEditorSurface();
+  return true;
+}
+
+function selectMemory(id: string): void {
+  if (!leaveEditor()) return;
+  isCreatingMemory = false;
+  selectedMemoryId = id;
+  renderEditorSurface();
+  switchView('writing');
 }
 
 function renderEditorSurface(): void {
@@ -776,6 +893,7 @@ function renderEditorSurface(): void {
   header.className = 'writing-form__header';
   const titleInput = document.createElement('input');
   titleInput.name = 'title';
+  titleInput.setAttribute('aria-label', '篇目标题');
   titleInput.className = 'writing-title';
   titleInput.type = 'text';
   titleInput.maxLength = 100;
@@ -789,10 +907,17 @@ function renderEditorSurface(): void {
   timeInput.maxLength = 80;
   timeInput.placeholder = '时间，例如：初中毕业那年 / 2018年秋';
   timeInput.value = memory?.timeText ?? '';
-  header.append(titleInput, timeInput);
+  timeInput.setAttribute('aria-label', '回忆发生的时间');
+  const preview = document.createElement('div');
+  preview.className = 'time-preview';
+  const timeRow = document.createElement('div');
+  timeRow.className = 'writing-date';
+  timeRow.append(timeInput, preview);
+  header.append(titleInput, timeRow);
 
   const bodyInput = document.createElement('textarea');
   bodyInput.name = 'body';
+  bodyInput.setAttribute('aria-label', '正文');
   bodyInput.className = 'writing-body';
   bodyInput.placeholder = '从这里开始写……';
   bodyInput.value = memory?.body ?? '';
@@ -809,47 +934,55 @@ function renderEditorSurface(): void {
       return;
     }
     editorDictationBase = bodyInput.value;
-    editorInterim = '';
     editorDictation?.start();
   });
   const status = document.createElement('span');
   status.className = 'editor-save-status';
-  status.dataset.state = 'saved';
-  status.title = memory ? '已保存' : '新篇章';
-  status.textContent = '';
+  status.setAttribute('role', 'status');
+  status.dataset.state = saves?.error ? 'error' : saves?.busy ? 'saving' : 'saved';
+  status.textContent = saves?.error ? '保存失败' : saves?.busy ? '保存中…' : memory ? '已保存' : '新篇章';
+  const count = document.createElement('span');
+  count.className = 'writing-count';
   const save = document.createElement('button');
   save.type = 'submit';
-  save.className = 'secondary-button';
+  save.className = 'primary-button';
   save.textContent = '保存';
+  save.title = '保存 (Ctrl + S)';
   const remove = document.createElement('button');
   remove.type = 'button';
-  remove.className = 'text-button';
+  remove.className = 'text-button remove-writing';
   remove.textContent = '删除';
   remove.hidden = !memory;
   remove.addEventListener('click', () => {
-    if (!memory || !window.confirm(`确定删除《${memory.title}》吗？`)) return;
-    const remaining = library.memories.filter((item) => item.id !== memory.id);
-    if (persist({ ...library, memories: remaining })) {
-      selectedMemoryId = remaining[0]?.id ?? null;
-      isCreatingMemory = false;
-      renderWorkspace();
-    }
+    const active = library.memories.find(item => item.id === selectedMemoryId);
+    if (!active || !window.confirm('确定删除《' + active.title + '》及其未保存的修改吗？')) return;
+    app.classList.remove('focus-mode');
+    discardEditor();
+    deleteMemories(new Set([active.id]));
   });
-  footer.append(voice, status, save, remove);
+  voice.title = '语音识别由浏览器提供，可能联网处理音频';
+  const focus = document.createElement('button');
+  focus.type = 'button';
+  focus.className = 'text-button focus-button';
+  focus.title = '专注写作，按 Esc 退出';
+  focus.textContent = app.classList.contains('focus-mode') ? '退出专注' : '专注';
+  focus.addEventListener('click', () => {
+    const enabled = app.classList.toggle('focus-mode');
+    focus.textContent = enabled ? '退出专注' : '专注';
+    bodyInput.focus();
+  });
+  footer.append(voice, focus, count, status, save, remove);
 
   form.append(header, bodyInput, footer);
+  form.addEventListener('compositionstart', () => { composing = true; window.clearTimeout(autosaveTimer); });
+  form.addEventListener('compositionend', () => { composing = false; markEditorDirty(); });
   form.addEventListener('input', markEditorDirty);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     saveEditorDraft();
   });
   editorSurface.append(form);
-}
-function refreshListView(): void {
-  renderEntryList();
-  renderTimelineView();
-  renderBookPanel();
-  renderDataSearchResults();
+  updateWritingInfo();
 }
 function renderDataSearchResults(): void {
   const term = dataSearchInput.value.trim().toLocaleLowerCase('zh-CN');
@@ -887,18 +1020,14 @@ function renderDataSearchResults(): void {
     meta.textContent = `${memory.timeText}${memory.bookGroup ? ` · ${memory.bookGroup}` : ''}`;
     button.append(title, meta);
     button.addEventListener('click', () => {
-      selectedMemoryId = memory.id;
-      isCreatingMemory = false;
-      renderEntryList();
-      renderEditorSurface();
-      switchView('writing');
+      selectMemory(memory.id);
     });
     dataSearchResults.append(button);
   });
 }
 function renderWorkspace(): void {
   const timeline = getTimelineMemories();
-  if (!selectedMemoryId || !timeline.some((memory) => memory.id === selectedMemoryId)) {
+  if (!isCreatingMemory && (!selectedMemoryId || !timeline.some((memory) => memory.id === selectedMemoryId))) {
     selectedMemoryId = timeline[0]?.id ?? null;
   }
   orderButtons.forEach((button) => {
@@ -906,11 +1035,8 @@ function renderWorkspace(): void {
   });
   timelineOrderMode.value = library.orderMode;
   refreshGroupOptions();
-  renderEntryList();
-  renderEditorSurface();
-  renderTimelineView();
-  renderBookPanel();
-  renderDataSearchResults();
+  if (!dirty) { editorDictation?.stop(); renderEditorSurface(); }
+  refreshVisibleView();
 }
 
 function updateMemoryById(id: string, changes: Partial<Omit<MemoryEntry, 'id' | 'createdAt'>>): void {
@@ -925,7 +1051,8 @@ function reorderMemory(
   targetId: string,
   placement: 'before' | 'after' = 'before',
 ): void {
-  if (searchInput.value.trim()) {
+  if (!leaveEditor()) return;
+  if (searchInput.value.trim() && !requireElement<HTMLElement>("#view-writing").hidden) {
     showToast('请先清空搜索，再拖拽调整顺序。');
     return;
   }
@@ -942,7 +1069,7 @@ function reorderMemory(
   const memories = withNormalizedManualOrder(ordered);
   if (persist({ ...library, orderMode: 'manual', memories })) {
     renderWorkspace();
-    showToast('手动顺序已保存。');
+    showToast('已调整手动顺序。');
   }
 }
 
@@ -1057,7 +1184,10 @@ function renderImportDrafts(): void {
 
 async function handleFiles(files: readonly File[]): Promise<void> {
   if (files.length === 0) return;
-  importStatus.textContent = `正在解析 ${files.length} 份文档……`;
+  if (dropImportButton.disabled) return;
+  dropImportButton.disabled = true;
+  dropImportButton.textContent = '正在解析…';
+  importStatus.textContent = '正在解析 ' + files.length + ' 份文档……';
   confirmImportButton.disabled = true;
   try {
     importDrafts = await importDocumentFiles(files, library.memories.map((memory) => memory.title));
@@ -1070,8 +1200,9 @@ async function handleFiles(files: readonly File[]): Promise<void> {
     importStatus.textContent = message;
   } finally {
     confirmImportButton.disabled = false;
+    dropImportButton.disabled = false;
+    dropImportButton.textContent = '选择文件';
     fileInput.value = '';
-    dropFileInput.value = '';
   }
 }
 
@@ -1104,9 +1235,11 @@ function confirmImport(): void {
     showToast('没有选择任何篇章。');
     return;
   }
+  if (!leaveEditor()) return;
   const original = [...library.memories, ...newMemories];
   const memories = library.orderMode === 'manual' ? withNormalizedManualOrder(original) : original;
   if (!persist({ ...library, memories })) return;
+  isCreatingMemory = false;
   selectedMemoryId = newMemories[0]?.id ?? selectedMemoryId;
   importDrafts = [];
   importDialog.close();
@@ -1173,33 +1306,45 @@ function openPeopleDialog(): void {
 }
 
 function getCurrentBook(): BookDocument | null {
-  const selected = getTimelineMemories().filter((memory) => memory.includedInBook);
-  if (selected.length === 0) return null;
-  return buildBook(getTimelineMemories(), library.book, parseOptions, library.people);
+  if (!library.memories.some(memory => memory.includedInBook)) return null;
+  return buildBook(getTimelineMemories(), library.book, library.school, library.people);
 }
 
 let editorDictation: DictationController | null = null;
 
 function beginNewMemory(): void {
+  if (!leaveEditor()) return;
   dictation.stop();
   editorDictation?.stop();
   isCreatingMemory = true;
   selectedMemoryId = null;
   renderEditorSurface();
+  searchInput.value = '';
   switchView('writing');
+  editorSurface.querySelector<HTMLInputElement>('.writing-title')?.focus();
 }
 
 function switchView(view: 'writing' | 'timeline' | 'book' | 'data'): void {
-  viewButtons.forEach((button) => button.classList.toggle('is-active', button.dataset.view === view));
-  viewPanels.forEach((panel) => { panel.hidden = panel.dataset.viewPanel !== view; });
-  if (view !== 'writing') {
-    dictation.stop();
-    editorDictation?.stop();
-  }
+  if (view !== 'writing' && !leaveEditor()) return;
+  if (view === 'timeline' && library.orderMode === 'manual') timelineGroupMode.value = 'none';
+  viewButtons.forEach(button => {
+    const active = button.dataset.view === view;
+    button.classList.toggle('is-active', active);
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  viewPanels.forEach(panel => { panel.hidden = panel.dataset.viewPanel !== view; });
+  refreshVisibleView();
+}
+
+function refreshVisibleView(): void {
+  const view = viewPanels.find(panel => !panel.hidden)?.dataset.viewPanel;
+  if (view === 'writing') renderEntryList();
   if (view === 'timeline') {
     timelineOrderMode.value = library.orderMode;
     renderTimelineView();
   }
+  if (view === 'data') renderDataSearchResults();
   if (view === 'book') renderBookPanel();
 }
 
@@ -1235,26 +1380,18 @@ const dictation: DictationController = createDictation({
 editorDictation = createDictation({
   onFinalText: (text) => {
     const body = getEditorBody();
-    const status = editorSurface.querySelector<HTMLElement>('.editor-save-status');
     if (!body) return;
-    editorDictationBase = `${editorDictationBase}${text}`;
+    editorDictationBase += text;
     body.value = editorDictationBase;
-    body.dispatchEvent(new Event('input', { bubbles: true }));
-  if (status) {
-    status.dataset.state = 'dirty';
-    status.title = '有未保存的修改';
-    status.textContent = '';
-  }
+    markEditorDirty();
   },
   onInterimText: (text) => {
-    const body = getEditorBody();
-    const status = editorSurface.querySelector<HTMLElement>('.editor-save-status');
-    if (!body) return;
-    editorInterim = text;
-    body.value = `${editorDictationBase}${editorInterim}`;
-    if (status) status.textContent = text ? `识别中：${text}` : '正在聆听';
+    if (text) editorStatus('dirty', '识别中…');
+    else if (!dirty && !saves?.busy && !saves?.error) editorStatus('saved', selectedMemoryId ? '已保存' : '新篇章');
   },
   onStateChange: (listening) => {
+    const body = getEditorBody();
+    if (body) body.readOnly = listening;
     const voice = editorSurface.querySelector<HTMLButtonElement>('.voice-button');
     if (voice) {
       voice.classList.toggle('is-listening', listening);
@@ -1272,26 +1409,17 @@ entryList.addEventListener('click', (event) => {
   const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
   const memory = library.memories.find((item) => item.id === id);
   if (!memory) return;
-  if (!action) {
-    selectedMemoryId = id;
-    renderEntryList();
-    renderEditorSurface();
-    return;
-  }
-  if (action === 'select') {
-    selectedMemoryId = id;
-    renderEntryList();
-    renderEditorSurface();
+  if (target.closest('.book-check')) return;
+  if (!action || action === 'select') {
+    selectMemory(id);
   } else if (action === 'edit') {
-    openEditDialog(memory);
+    if (!leaveEditor()) return;
+    const latest = library.memories.find(item => item.id === id);
+    if (latest) openEditDialog(latest);
   } else if (action === 'delete') {
-    if (!window.confirm(`确定删除《${memory.title}》吗？`)) return;
-    const remaining = library.memories.filter((item) => item.id !== id);
-    const memories = library.orderMode === 'manual' ? withNormalizedManualOrder(remaining) : remaining;
-    if (persist({ ...library, memories })) {
-      renderWorkspace();
-      showToast('这一篇已删除。');
-    }
+    if (!window.confirm('确定删除《' + memory.title + '》吗？')) return;
+    if (id === selectedMemoryId) discardEditor();
+    deleteMemories(new Set([id]));
   } else if (action === 'move-up') {
     moveMemory(id, -1);
   } else if (action === 'move-down') {
@@ -1350,30 +1478,144 @@ orderButtons.forEach((button) => {
   });
 });
 
-editorSurface.addEventListener('click', (event) => {
-  const target = event.target;
-  if (!(target instanceof Element)) return;
-  const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
-  const memory = library.memories.find((item) => item.id === selectedMemoryId);
-  if (!memory || !action) return;
-  if (action === 'edit') {
-    openEditDialog(memory);
-  } else if (action === 'delete') {
-    if (!window.confirm(`确定删除《${memory.title}》吗？`)) return;
-    const remaining = library.memories.filter((item) => item.id !== memory.id);
-    const memories = library.orderMode === 'manual' ? withNormalizedManualOrder(remaining) : remaining;
-    if (persist({ ...library, memories })) {
-      selectedMemoryId = memories[0]?.id ?? null;
-      renderWorkspace();
+function discardEditor(): void {
+  editorDictation?.stop();
+  window.clearTimeout(autosaveTimer);
+  dirty = false;
+  clearDraft();
+}
+
+function deleteMemories(ids: ReadonlySet<string>): void {
+  const previous = library.memories;
+  const removed = previous.filter(memory => ids.has(memory.id));
+  if (!removed.length) return;
+  const remaining = previous.filter(memory => !ids.has(memory.id));
+  if (!persist({ ...library, memories: remaining })) return;
+  const deletedIds = new Set(ids);
+  timelineSelection.clear();
+  renderWorkspace();
+  showToast('已删除 ' + removed.length + ' 篇。');
+  const undoDeletion = () => {
+    if (!leaveEditor()) return;
+    const current = new Map(library.memories.map(memory => [memory.id, memory]));
+    const restored = previous.flatMap(memory => {
+      const item = current.get(memory.id) ?? (deletedIds.has(memory.id) ? memory : undefined);
+      current.delete(memory.id);
+      return item ? [item] : [];
+    });
+    restored.push(...current.values());
+    persist({ ...library, memories: restored });
+    selectedMemoryId = removed[0]?.id ?? null;
+    isCreatingMemory = false;
+    renderWorkspace();
+    showToast('已撤销删除。', 'success');
+  };
+  const undo = document.createElement('button');
+  undo.type = 'button';
+  undo.textContent = '撤销';
+  undo.addEventListener('click', undoDeletion);
+  toast.append(undo);
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.classList.remove('is-visible');
+    undo.remove();
+  }, 10000);
+}
+
+requireElement<HTMLFormElement>('#school-settings').addEventListener('submit', event => {
+  event.preventDefault();
+  const middleSchoolStartYear = middleYear.valueAsNumber;
+  const highSchoolStartYear = highYear.valueAsNumber;
+  if (highSchoolStartYear < middleSchoolStartYear + 3) {
+    showToast('高一入学年份应至少比初一晚三年。', 'error');
+    return;
+  }
+  persist({ ...library, school: { middleSchoolStartYear, highSchoolStartYear } });
+  renderWorkspace();
+  showToast('学年已更新，时间线与书稿将按新年份换算。');
+});
+
+const restoreInput = requireElement<HTMLInputElement>('#restore-input');
+const restoreButton = requireElement<HTMLButtonElement>('#restore-button');
+restoreButton.addEventListener('click', () => restoreInput.click());
+restoreInput.addEventListener('change', async () => {
+  const file = restoreInput.files?.[0];
+  if (!file) return;
+  restoreInput.value = '';
+  restoreButton.disabled = true;
+  try {
+    const backup = await readBackup(file);
+    if (!leaveEditor()) return;
+    const plan = planRestore(library, backup);
+    if (!plan.full && !plan.added) {
+      showToast('全部篇目已存在，未更改本地数据。');
+      return;
     }
+    const message = plan.full
+      ? '恢复 ' + plan.added + ' 篇，并使用备份中的书籍、人物及学年设置？'
+      : '新增 ' + plan.added + ' 篇，跳过 ' + plan.skipped + ' 篇同标识的内容。保留本地版本和设置，继续吗？';
+    if (!window.confirm(message)) return;
+    if (!persist(plan.state)) return;
+    isCreatingMemory = false;
+    fillSettings();
+    renderWorkspace();
+    if (await saves?.flush()) showToast('已恢复 ' + plan.added + ' 篇。', 'success');
+  } catch (error) {
+    showToast(error instanceof Error ? '恢复失败。' + error.message : '无法读取这份备份。', 'error');
+  } finally {
+    restoreButton.disabled = false;
   }
 });
 
-editorSurface.addEventListener('change', (event) => {
-  const target = event.target;
-  if (!(target instanceof HTMLInputElement) || target.dataset.action !== 'toggle-book' || !selectedMemoryId) return;
-  updateMemoryById(selectedMemoryId, { includedInBook: target.checked });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing && app.classList.contains('focus-mode')) {
+    editorSurface.querySelector<HTMLButtonElement>('.focus-button')?.click();
+  }
+  if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey || document.querySelector('dialog[open]')) return;
+  if (event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    if (!editorSurface.closest<HTMLElement>('[hidden]') && getEditorBody()) saveEditorDraft();
+    else if (saves?.error) saves.push(library);
+  } else if (event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    app.classList.remove('focus-mode');
+    const focus = editorSurface.querySelector<HTMLButtonElement>('.focus-button');
+    if (focus) focus.textContent = '专注';
+    switchView('writing');
+    searchInput.focus();
+    searchInput.select();
+  }
 });
+
+if ('__TAURI_INTERNALS__' in window) {
+  void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+    const desktop = getCurrentWindow();
+    let closing = false;
+    await desktop.onCloseRequested(async event => {
+      event.preventDefault();
+      if (closing) return;
+      closing = true;
+      app.inert = true;
+      try {
+        if (dirty && !saveEditorDraft(true) && !rememberDraft() &&
+            !window.confirm('无法暂存这份草稿。确定放弃修改并退出吗？')) return;
+        if (saves && !(await saves.flush()) && !window.confirm('保存失败，退出可能丢失修改。仍要退出吗？')) return;
+        await desktop.destroy();
+      } finally {
+        closing = false;
+        app.inert = !saves;
+      }
+    });
+  });
+} else {
+  window.addEventListener('beforeunload', event => {
+    if (saves?.busy || saves?.error || (dirty && !rememberDraft())) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
+}
+
 manualAddButton.addEventListener('click', beginNewMemory);
 
 viewButtons.forEach((button) => {
@@ -1387,6 +1629,7 @@ viewButtons.forEach((button) => {
 
 timelineOrderMode.addEventListener('change', () => {
   const orderMode = timelineOrderMode.value === 'manual' ? 'manual' : 'auto';
+  if (orderMode === 'manual') timelineGroupMode.value = 'none';
   const memories = orderMode === 'manual' ? withNormalizedManualOrder(getTimelineMemories()) : library.memories;
   persist({ ...library, orderMode, memories });
   renderWorkspace();
@@ -1417,9 +1660,7 @@ timelineBatchTimeButton.addEventListener('click', () => {
 });
 timelineBatchDeleteButton.addEventListener('click', () => {
   if (timelineSelection.size === 0 || !window.confirm(`确定删除选中的 ${timelineSelection.size} 篇吗？`)) return;
-  const memories = library.memories.filter((memory) => !timelineSelection.has(memory.id));
-  timelineSelection.clear();
-  if (persist({ ...library, memories })) renderWorkspace();
+  deleteMemories(new Set(timelineSelection));
 });
 timelineList.addEventListener('click', (event) => {
   const target = event.target;
@@ -1431,13 +1672,10 @@ timelineList.addEventListener('click', (event) => {
   if (!memory || !action) return;
   if (action === 'timeline-toggle-include') {
     updateMemoryById(memory.id, { includedInBook: !memory.includedInBook });
-    renderBookPanel();
   } else if (action === 'timeline-edit') {
     openEditDialog(memory);
   } else if (action === 'timeline-delete' && window.confirm(`确定删除《${memory.title}》吗？`)) {
-    const memories = library.memories.filter((item) => item.id !== memory.id);
-    timelineSelection.delete(memory.id);
-    if (persist({ ...library, memories })) renderWorkspace();
+    deleteMemories(new Set([memory.id]));
   }
 });
 timelineList.addEventListener('change', (event) => {
@@ -1451,7 +1689,6 @@ timelineList.addEventListener('change', (event) => {
     renderTimelineView();
   } else if (target.dataset.role === 'timeline-include') {
     updateMemoryById(id, { includedInBook: target.checked });
-    renderBookPanel();
   }
 });
 function clearTimelinePointerIndicators(): void {
@@ -1536,10 +1773,7 @@ bookSelectionList.addEventListener('change', (event) => {
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || target.dataset.role !== 'book-select') return;
   const id = target.closest<HTMLElement>('.book-selection-row')?.dataset.id;
-  if (id) {
-    updateMemoryById(id, { includedInBook: target.checked });
-    renderBookPanel();
-  }
+  if (id) updateMemoryById(id, { includedInBook: target.checked });
 });
 bookSelectionList.addEventListener('click', (event) => {
   const target = event.target;
@@ -1550,10 +1784,8 @@ bookSelectionList.addEventListener('click', (event) => {
   if (action === 'book-move-up') moveMemory(id, -1);
   else if (action === 'book-move-down') moveMemory(id, 1);
 });
-importButton.addEventListener('click', () => fileInput.click());
-dropImportButton.addEventListener('click', () => dropFileInput.click());
+dropImportButton.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => void handleFiles([...fileInput.files ?? []]));
-dropFileInput.addEventListener('change', () => void handleFiles([...dropFileInput.files ?? []]));
 dropZone.addEventListener('dragover', (event) => {
   event.preventDefault();
   dropZone.classList.add('is-dragging');
@@ -1567,17 +1799,12 @@ dropZone.addEventListener('drop', (event) => {
 searchInput.addEventListener('input', renderEntryList);
 dataSearchInput.addEventListener('input', renderDataSearchResults);
 searchInput.addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter') return;
+  if (event.key !== 'Enter' || event.isComposing) return;
   const firstCard = entryList.querySelector<HTMLElement>('.entry-card');
   if (firstCard?.dataset.id) {
-    selectedMemoryId = firstCard.dataset.id;
-    isCreatingMemory = false;
-    renderEntryList();
-    renderEditorSurface();
+    selectMemory(firstCard.dataset.id);
+    entryList.querySelector('.is-active')?.scrollIntoView({ block: 'nearest' });
   }
-  firstCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  firstCard?.classList.add('search-jump');
-  window.setTimeout(() => firstCard?.classList.remove('search-jump'), 1200);
 });
 confirmImportButton.addEventListener('click', confirmImport);
 
@@ -1616,6 +1843,7 @@ editForm.addEventListener('submit', (event) => {
     persist({ ...library, memories });
     savedMemoryId = newMemory.id;
   }
+  isCreatingMemory = false;
   selectedMemoryId = savedMemoryId ?? selectedMemoryId;
   dictation.stop();
   editDialog.close();
@@ -1692,6 +1920,7 @@ downloadEpubButton.addEventListener('click', async () => {
   if (!currentBook) return;
   downloadEpubButton.disabled = true;
   try {
+    const { createEpubBlob } = await import('./book/export-epub');
     downloadBlob(await createEpubBlob(currentBook), bookFileName(currentBook.title, 'epub'));
     showToast('EPUB 已导出，可发送到阅读器。', 'success');
   } catch (error) {
@@ -1706,6 +1935,7 @@ printBookButton.addEventListener('click', () => {
   bookFrame.contentWindow?.print();
 });
 
+requireElement<HTMLButtonElement>('#people-index-button').addEventListener('click', openPeopleDialog);
 peopleIndexButton.addEventListener('click', openPeopleDialog);
 peopleList.addEventListener('click', (event) => {
   const target = event.target;
@@ -1801,7 +2031,5 @@ editDialog.addEventListener('close', () => {
   voiceStatus.textContent = '语音输入使用浏览器中文识别，边说边写入正文。';
 });
 
-renderWorkspace();
-switchView('writing');
 void initializeStorage();
 

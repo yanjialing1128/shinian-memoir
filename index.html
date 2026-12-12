@@ -9,11 +9,15 @@
     <title>拾年 · 回忆录编辑室</title>
   </head>
   <body>
+    <aside id="storage-notice" class="storage-notice" role="alert" hidden>
+      <span id="storage-message"></span>
+      <button id="retry-save" class="secondary-button" type="button">重试保存</button>
+    </aside>
     <div id="app" class="app-shell">
       <header class="app-nav">
         <div class="app-nav__brand"><strong>拾年</strong><span>回忆录编辑器</span></div>
         <nav class="view-nav" aria-label="主导航">
-          <button class="view-nav__item is-active" type="button" data-view="writing">写作</button>
+          <button class="view-nav__item is-active" type="button" data-view="writing" aria-current="page">写作</button>
           <button class="view-nav__item" type="button" data-view="timeline">时间线</button>
           <button class="view-nav__item" type="button" data-view="book">成书</button>
           <button class="view-nav__item" type="button" data-view="data">设置与数据</button>
@@ -28,11 +32,11 @@
               <p id="library-summary" class="library-summary">0 篇</p>
             </header>
             <div class="sidebar-new">
-              <button id="manual-add-button" class="text-button text-button--strong" type="button">＋ 新的一篇</button>
+              <button id="manual-add-button" class="primary-button" type="button">＋ 新的一篇</button>
             </div>
             <label class="sidebar-search">
               <span class="sr-only">搜索篇目</span>
-              <input id="search-input" type="search" placeholder="搜索标题或正文" />
+              <input id="search-input" type="search" placeholder="搜索篇目、时间或分组" title="搜索 (Ctrl + K)" />
               <span id="search-status" class="sidebar-search__status"></span>
             </label>
             <div class="sidebar-order" role="group" aria-label="排序方式">
@@ -82,7 +86,7 @@
             <label class="field"><span class="field__label">章节分组</span><select id="chapter-mode"><option value="year">按自然年份</option><option value="academic-year">按中学学年</option><option value="manual-group">按我的分组</option></select></label>
             <label class="field"><span class="field__label">序</span><textarea id="book-preface" rows="5" placeholder="写在正文之前"></textarea></label>
             <label class="field"><span class="field__label">后记</span><textarea id="book-afterword" rows="5" placeholder="写在正文之后"></textarea></label>
-            <div class="book-preview-actions"><button id="people-index-button" class="text-button" type="button">人物索引</button><button id="preview-book-button" class="secondary-button" type="button">3. 生成成书预览</button></div>
+            <div class="book-preview-actions"><button id="people-index-button" class="text-button" type="button">人物索引</button><button id="preview-book-button" class="primary-button" type="button">生成成书预览</button></div>
             <p id="book-status" class="form-status" role="status" aria-live="polite"></p>
           </section>
         </div>
@@ -100,14 +104,14 @@
             <h2>导入文档</h2>
             <p>支持 TXT、Markdown、HTML、DOCX 和带文本层的 PDF。</p>
             <input id="file-input" type="file" accept=".txt,.md,.markdown,.html,.htm,.docx,.pdf" multiple hidden />
-            <input id="drop-file-input" type="file" accept=".txt,.md,.markdown,.html,.htm,.docx,.pdf" multiple hidden />
             <div id="drop-zone" class="data-drop-zone"><span>将文档拖到此处</span><button id="drop-import-button" class="secondary-button" type="button">选择文件</button></div>
-            <button id="import-button" class="secondary-button" type="button">导入文档</button>
           </section>
           <section class="data-section">
-            <h2>全量导出</h2>
-            <p>导出全部篇目、分组、序和后记为 Markdown 与 metadata.json。</p>
-            <button id="export-data-button" class="secondary-button" type="button">导出全部数据 ZIP</button>
+            <h2>导出与恢复</h2>
+            <p>导出 ZIP，或从 ZIP、metadata.json、拾年备份.json 恢复。已有篇目会保留。</p>
+            <input type="file" id="restore-input" accept=".zip,.json" hidden />
+            <button id="export-data-button" class="secondary-button" type="button">导出 ZIP</button>
+            <button class="secondary-button" type="button" id="restore-button">从备份恢复</button>
           </section>
           <section class="data-section">
             <h2>自动备份</h2>
@@ -122,8 +126,18 @@
             <button id="open-people-index-button" class="secondary-button" type="button">查看人物索引</button>
           </section>
           <section class="data-section data-section--wide">
-            <h2>关于本地数据</h2>
-            <p>文章保存在浏览器本地存储中；自动备份目录句柄保存在 IndexedDB。没有后端上传。</p>
+            <h2>学年换算</h2>
+            <p>按 9 月开学换算“初二下学期”“高一那年”等时间。调整年份会同步更新排序和书稿分章，保留原始写法。</p>
+            <form id="school-settings">
+              <label class="inline-field">初一入学年份<input id="middle-year" type="number" min="1900" max="2197" required /></label>
+              <label class="inline-field">高一入学年份<input id="high-year" type="number" min="1903" max="2200" required /></label>
+              <button class="secondary-button" type="submit">应用年份</button>
+            </form>
+          </section>
+          <section class="data-section data-section--wide">
+            <h2>本地数据与隐私</h2>
+            <p id="storage-description"></p>
+            <p>拾年不上传回忆录。语音识别由浏览器提供，使用时可能联网处理音频。备份未加密，请妥善保管。</p>
           </section>
         </div>
       </section>
@@ -160,7 +174,7 @@
 
     <dialog id="book-dialog" class="book-modal">
       <div class="book-modal__toolbar"><div><p class="section-kicker">BOOK</p><h2 id="book-preview-title">成书预览</h2></div><div class="book-modal__actions"><button id="download-book-button" class="secondary-button" type="button">HTML</button><button id="download-epub-button" class="secondary-button" type="button">EPUB</button><button id="print-book-button" class="secondary-button" type="button">打印 / PDF</button><button class="icon-button" type="button" data-close-dialog="book-dialog" aria-label="关闭">×</button></div></div>
-      <iframe id="book-frame" class="book-frame" title="成书预览"></iframe>
+      <iframe id="book-frame" class="book-frame" title="成书预览" sandbox="allow-same-origin allow-modals"></iframe>
     </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>

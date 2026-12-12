@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { LibraryState, MemoryEntry } from './memory-store';
 
 function safeFileName(value: string, fallback: string): string {
@@ -36,6 +35,7 @@ export async function createLibraryExportBlob(
   state: LibraryState,
   orderedMemories: readonly MemoryEntry[],
 ): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const metadata = {
     schema: 'shinian-memoir/v3',

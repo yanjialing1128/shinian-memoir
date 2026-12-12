@@ -233,8 +233,10 @@ function semesterRange(startYear: number, term: 'first' | 'second'): TimeRange {
   return createRange([startYear + 1, 2, 1], [startYear + 1, 8, 31]);
 }
 
-function gradeStartYear(gradeIndex: number, middleSchoolStartYear: number): number {
-  return middleSchoolStartYear + gradeIndex - 1;
+export function academicStageLabel(year: number, options: ParseOptions): string | undefined {
+  const middle = resolveStartYear(options);
+  const high = options.highSchoolStartYear ?? middle + 3;
+  return year >= high ? ['高一', '高二', '高三'][year - high] : ['初一', '初二', '初三'][year - middle];
 }
 
 function gradeAnchorNote(startYear: number): string {
@@ -256,10 +258,12 @@ function parseGradeDetail(
   gradeIndex: number,
   detail: string,
   middleSchoolStartYear: number,
+  highSchoolStartYear: number,
   approximate: boolean,
 ): ParsedTime | null {
-  const startYear = gradeStartYear(gradeIndex, middleSchoolStartYear);
-  const notes = [gradeAnchorNote(middleSchoolStartYear)];
+  const high = gradeIndex >= 4;
+  const startYear = high ? highSchoolStartYear + gradeIndex - 4 : middleSchoolStartYear + gradeIndex - 1;
+  const notes = [high ? '按高一入学年份 ' + highSchoolStartYear + ' 年推算。' : gradeAnchorNote(middleSchoolStartYear)];
   const confidence: TimeConfidence = 'approximate';
   let range: TimeRange;
   let precision: TimePrecision;
@@ -388,6 +392,7 @@ function parseNumericTime(cleaned: string, approximate: boolean): ParsedTime | n
 
 function parseGradeTime(
   cleaned: string,
+  highSchoolStartYear: number,
   middleSchoolStartYear: number,
   approximate: boolean,
 ): ParsedTime | null {
@@ -410,6 +415,7 @@ function parseGradeTime(
     gradeIndex,
     detail,
     middleSchoolStartYear,
+    highSchoolStartYear,
     approximate,
   );
   if (!partialResult) {
@@ -535,7 +541,7 @@ export function parseTime(input: string, options: ParseOptions = {}): ParsedTime
   const middleSchoolStartYear = resolveStartYear(options);
   const parsed =
     parseNumericTime(cleaned, approximate) ??
-    parseGradeTime(cleaned, middleSchoolStartYear, approximate) ??
+    parseGradeTime(cleaned, options.highSchoolStartYear ?? middleSchoolStartYear + 3, middleSchoolStartYear, approximate) ??
     parseExamTime(cleaned, middleSchoolStartYear, approximate) ??
     parseSpecialMiddleSchoolTime(cleaned, middleSchoolStartYear, approximate);
 

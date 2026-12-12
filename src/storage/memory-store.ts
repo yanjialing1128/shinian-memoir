@@ -40,7 +40,22 @@ export interface PeopleCorrections {
   readonly extraNames: readonly string[];
 }
 
+export interface SchoolYears {
+  readonly middleSchoolStartYear: number;
+  readonly highSchoolStartYear: number;
+}
+
+export function schoolYears(value: unknown): SchoolYears {
+  const valid = (year: unknown): year is number =>
+    typeof year === 'number' && Number.isInteger(year) && year >= 1900 && year <= 2200;
+  const middle = isRecord(value) && valid(value.middleSchoolStartYear) ? value.middleSchoolStartYear : 2003;
+  const high = isRecord(value) && valid(value.highSchoolStartYear) && value.highSchoolStartYear >= middle
+    ? value.highSchoolStartYear : middle + 3;
+  return { middleSchoolStartYear: middle, highSchoolStartYear: high };
+}
+
 export interface LibraryState {
+  readonly school: SchoolYears;
   readonly version: 3;
   readonly memories: readonly MemoryEntry[];
   readonly orderMode: OrderMode;
@@ -191,29 +206,10 @@ function normalizeMemory(value: unknown, _index: number): MemoryEntry | null {
   };
 }
 
-function parseLegacyMemories(raw: string | null): readonly MemoryEntry[] {
-  if (!raw) {
-    return [];
-  }
-
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) {
-      return [];
-    }
-
-    return value.flatMap((item, index) => {
-      const normalized = normalizeMemory(item, index);
-      return normalized ? [normalized] : [];
-    });
-  } catch {
-    return [];
-  }
-}
-
 export function createEmptyLibraryState(): LibraryState {
   return {
     version: 3,
+    school: schoolYears(null),
     memories: [],
     orderMode: 'auto',
     book: DEFAULT_BOOK_SETTINGS,
@@ -244,6 +240,7 @@ export function parseStoredLibraryState(raw: string | null): LibraryState {
 
     return {
       version: 3,
+      school: schoolYears(value.school),
       memories,
       orderMode: isOrderMode(value.orderMode) ? value.orderMode : 'auto',
       book: normalizeBookSettings(value.book),
@@ -259,37 +256,26 @@ export function parseStoredLibraryState(raw: string | null): LibraryState {
 }
 
 export function loadLibraryState(storage: StorageLike): LibraryState {
-  try {
-    const currentRaw = storage.getItem(LIBRARY_STORAGE_KEY);
-    if (currentRaw) {
-      return parseStoredLibraryState(currentRaw);
-    }
+  const current = storage.getItem(LIBRARY_STORAGE_KEY);
+  const legacy = current === null ? storage.getItem(LEGACY_LIBRARY_STORAGE_KEY) : null;
+  const raw = current ?? legacy ?? storage.getItem(LEGACY_MEMORY_STORAGE_KEY);
+  if (raw === null) return createEmptyLibraryState();
 
-    const legacyV2Raw = storage.getItem(LEGACY_LIBRARY_STORAGE_KEY);
-    if (legacyV2Raw) {
-      const migrated = parseStoredLibraryState(legacyV2Raw);
-      storage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(migrated));
-      return migrated;
-    }
-
-    const legacyMemories = parseLegacyMemories(storage.getItem(LEGACY_MEMORY_STORAGE_KEY));
-    if (legacyMemories.length === 0) {
-      return createEmptyLibraryState();
-    }
-
-    const migrated: LibraryState = {
-      version: 3,
-      memories: legacyMemories,
-      orderMode: 'auto',
-      book: DEFAULT_BOOK_SETTINGS,
-      people: DEFAULT_PEOPLE_CORRECTIONS,
-      backupDirectoryName: null,
-    };
-    storage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(migrated));
-    return migrated;
-  } catch {
-    return createEmptyLibraryState();
+  // Never let an unreadable library silently become a writable empty library.
+  const invalid = new Error('本地数据格式异常，已停止写入。请先保存原始数据副本。');
+  let data: unknown;
+  try { data = JSON.parse(raw); } catch { throw invalid; }
+  if (current === null && legacy === null && Array.isArray(data)) {
+    data = { version: 2, memories: data };
   }
+  if (!isRecord(data) || !Array.isArray(data.memories) || (data.version !== 2 && data.version !== 3)) {
+    throw invalid;
+  }
+  const state = parseStoredLibraryState(JSON.stringify(data));
+  const unique = new Set(state.memories.map(memory => memory.id.toLowerCase()));
+  if (unique.size !== data.memories.length) throw invalid;
+  if (current === null) storage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(state));
+  return state;
 }
 
 export function saveLibraryState(storage: StorageLike, state: LibraryState): boolean {

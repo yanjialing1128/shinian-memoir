@@ -34,8 +34,9 @@ export interface ParsedTime {
 
 /** 学校年级换算时需要的最小配置。 */
 export interface ParseOptions {
-  /** 初一（七年级）入学年份。默认值为需求中的 2003。 */
+  /** 初一（七年级）入学年份。默认为 2003。 */
   readonly middleSchoolStartYear?: number;
+  readonly highSchoolStartYear?: number;
 }
 
 /** 可参与时间线排序的最小数据结构。 */

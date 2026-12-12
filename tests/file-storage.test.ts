@@ -8,6 +8,7 @@ import {
 import { createEmptyLibraryState, createMemory, type LibraryState } from '../src/storage/memory-store';
 
 class MemoryFileAdapter implements FileLibraryAdapter {
+  readonly writes: string[] = [];
   readonly directories = new Set<string>();
   readonly files = new Map<string, string>();
 
@@ -33,6 +34,7 @@ class MemoryFileAdapter implements FileLibraryAdapter {
   }
 
   async writeText(path: string, content: string): Promise<void> {
+    this.writes.push(path);
     this.files.set(path, content);
   }
 
@@ -121,5 +123,86 @@ describe('Tauri Markdown repository', () => {
     expect(result.migratedCount).toBe(0);
     expect(migrationCalled).toBe(false);
     expect(result.state.memories[0]?.title).toBe('已经存在');
+  });
+});
+describe('safe incremental writes', () => {
+  const base = 'local/com.shinian.memoir/';
+  const meta = base + 'meta.json';
+  const dir = base + 'memoirs/';
+  const a = createMemory({ title: '甲', timeText: '初二下学期', body: '甲的原文' });
+  const b = createMemory({ title: '乙', timeText: '2010年秋', body: '乙的原文' });
+
+  async function setup() {
+    const adapter = new MemoryFileAdapter();
+    const library = { ...createEmptyLibraryState(), memories: [a, b] };
+    const repo = createRepository(adapter, createEmptyLibraryState(), () => {});
+    await repo.load();
+    await repo.save(library);
+    adapter.writes.length = 0;
+    return { adapter, repo, library };
+  }
+
+  it('writes only one changed body and skips unchanged snapshots', async () => {
+    const { adapter, repo, library } = await setup();
+    await repo.save(library);
+    expect(adapter.writes).toEqual([]);
+    await repo.save({ ...library, memories: [{ ...a, body: '更新' }, b] });
+    expect(adapter.writes).toEqual([dir + a.id + '.md']);
+  });
+
+  it('keeps malformed and externally added Markdown, even on explicit deletion', async () => {
+    const { adapter, repo, library } = await setup();
+    adapter.files.set(dir + 'notes.md', '普通笔记');
+    await repo.load();
+    adapter.files.set(dir + 'other.md', '外部添加');
+    await repo.save({ ...library, memories: [] });
+    expect([...adapter.files.keys()].sort()).toEqual([dir + 'notes.md', dir + 'other.md', meta].sort());
+  });
+
+  it('refuses to overwrite or delete a file changed by another editor', async () => {
+    const { adapter, repo, library } = await setup();
+    const path = dir + a.id + '.md';
+    adapter.files.set(path, '修改');
+    await expect(repo.save({ ...library, memories: [{ ...a, body: '另一份' }, b] })).rejects.toThrow('其他程序');
+    await expect(repo.save({ ...library, memories: [b] })).rejects.toThrow('其他程序');
+    expect(adapter.files.get(path)).toBe('修改');
+    expect(adapter.writes).toEqual([]);
+  });
+
+  it('preserves empty-library settings across restarts and avoids stale migration', async () => {
+    const { adapter, repo, library } = await setup();
+    const school = { middleSchoolStartYear: 2014, highSchoolStartYear: 2019 };
+    await repo.save({ ...library, memories: [], school, book: { ...library.book, author: '测试' } });
+    const reloaded = await createRepository(adapter, library, () => {}).load();
+    expect(reloaded.state.memories).toHaveLength(0);
+    expect(reloaded.state.school).toEqual(school);
+    expect(reloaded.state.book.author).toBe('测试');
+  });
+
+  it('does not replace unreadable metadata with defaults', async () => {
+    const { adapter, repo, library } = await setup();
+    adapter.files.set(meta, '{broken');
+    await expect(repo.load()).rejects.toThrow('meta.json');
+    await expect(repo.save(library)).rejects.toThrow('加载');
+    expect(adapter.files.get(meta)).toBe('{broken');
+  });
+
+  it('honours a renamed Markdown file without creating a duplicate', async () => {
+    const { adapter, repo, library } = await setup();
+    adapter.files.delete(dir + a.id + '.md');
+    adapter.files.set(dir + '保留文件名.md', serializeMemoirMarkdown(a, 1));
+    await repo.load();
+    await repo.save({ ...library, memories: [{ ...a, body: '修改后' }, b] });
+    expect(adapter.writes).toEqual([dir + '保留文件名.md']);
+  });
+
+  it('resumes an interrupted migration before retiring legacy records', async () => {
+    const adapter = new MemoryFileAdapter();
+    adapter.files.set(dir + a.id + '.md', serializeMemoirMarkdown(a, 1));
+    let cleared = false;
+    const repo = createRepository(adapter, { ...createEmptyLibraryState(), memories: [a, b] }, () => { cleared = true; });
+    expect((await repo.load()).state.memories.map(m => m.id)).toEqual([a.id, b.id]);
+    expect(adapter.files.has(dir + b.id + '.md')).toBe(true);
+    expect(cleared).toBe(true);
   });
 });

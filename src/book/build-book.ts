@@ -5,7 +5,7 @@ import {
   type MemoryEntry,
   type PeopleCorrections,
 } from '../storage/memory-store';
-import { parseTime, type ParseOptions } from '../time';
+import { academicStageLabel, parseTime, type ParseOptions } from '../time';
 
 export interface BookEssay {
   readonly id: string;
@@ -42,17 +42,9 @@ export interface BookDocument {
   readonly essayCount: number;
 }
 
-const GRADE_NAMES = ['初一', '初二', '初三', '高一', '高二', '高三'] as const;
-
 function datePartsFromDay(day: number): { year: number; month: number } {
   const date = new Date(day * 86_400_000);
   return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 };
-}
-
-function academicStageLabel(startYear: number, options: ParseOptions): string | null {
-  const anchor = options.middleSchoolStartYear ?? 2003;
-  const gradeIndex = startYear - anchor;
-  return GRADE_NAMES[gradeIndex] ?? null;
 }
 
 function fallbackChapter(_entry: MemoryEntry): {
@@ -73,21 +65,21 @@ function academicChapter(
   }
 
   const { year, month } = datePartsFromDay(parsed.range.midDay);
-  const startYear = month >= 8 ? year : year - 1;
+  const startYear = month >= 9 ? year : year - 1;
   const stage = academicStageLabel(startYear, options);
   return {
     key: `academic-${startYear}`,
     title: stage ? `${stage} · ${startYear}—${startYear + 1}` : `${startYear}—${startYear + 1} 学年`,
-    period: `${startYear}年8月—${startYear + 1}年7月`,
+    period: `${startYear}年9月—${startYear + 1}年8月`,
   };
 }
 
-function calendarChapter(entry: MemoryEntry): {
+function calendarChapter(entry: MemoryEntry, options: ParseOptions): {
   readonly key: string;
   readonly title: string;
   readonly period: string;
 } {
-  const parsed = parseTime(entry.timeText);
+  const parsed = parseTime(entry.timeText, options);
   if (!parsed.resolved || !parsed.range) {
     return fallbackChapter(entry);
   }
@@ -144,7 +136,7 @@ export function buildBook(
       settings.chapterMode === 'manual-group'
         ? manualChapter(memory)
         : settings.chapterMode === 'year'
-          ? calendarChapter(memory)
+          ? calendarChapter(memory, options)
           : academicChapter(memory, options);
     const existing = groups.get(chapter.key);
 

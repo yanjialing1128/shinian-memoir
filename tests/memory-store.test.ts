@@ -121,6 +121,14 @@ describe('memory store', () => {
     expect(loaded.memories[0]?.bookGroup).toBe('');
   });
 
+  it('keeps damaged data intact instead of opening an empty library for editing', () => {
+    for (const raw of ['{broken', '{"version":3,"memories":[{}]}', '{"version":5,"memories":[]}']) {
+      const storage = createMemoryStorage({ [LIBRARY_STORAGE_KEY]: raw });
+      expect(() => loadLibraryState(storage)).toThrow('已停止写入');
+      expect(storage.getItem(LIBRARY_STORAGE_KEY)).toBe(raw);
+    }
+  });
+
   it('ignores malformed stored state', () => {
     expect(parseStoredLibraryState('{not json')).toEqual(createEmptyLibraryState());
     expect(parseStoredLibraryState(JSON.stringify({ version: 1 }))).toEqual(

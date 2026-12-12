@@ -46,7 +46,9 @@ export function createDictation(handlers: DictationHandlers): DictationControlle
   recognition.interimResults = true;
   recognition.maxAlternatives = 1;
 
+  let active = false;
   recognition.onresult = (event) => {
+    if (!active) return;
     let finalText = '';
     let interimText = '';
     for (let index = event.resultIndex; index < event.results.length; index += 1) {
@@ -70,6 +72,8 @@ export function createDictation(handlers: DictationHandlers): DictationControlle
   };
 
   recognition.onend = () => {
+    if (!active) return;
+    active = false;
     handlers.onInterimText('');
     handlers.onStateChange(false);
   };
@@ -79,18 +83,23 @@ export function createDictation(handlers: DictationHandlers): DictationControlle
     start: () => {
       try {
         recognition.start();
+        active = true;
         handlers.onStateChange(true);
       } catch {
         handlers.onStateChange(false);
       }
     },
     stop: () => {
+      if (!active) return;
+      active = false;
       recognition.stop();
+      handlers.onInterimText('');
       handlers.onStateChange(false);
     },
     toggle: () => {
       try {
         recognition.start();
+        active = true;
         handlers.onStateChange(true);
       } catch {
         recognition.stop();

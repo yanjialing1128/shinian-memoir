@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { BookDocument } from './build-book';
 
 function escapeXml(value: string): string {
@@ -131,6 +130,7 @@ function renderNcx(book: BookDocument, chapterFiles: readonly string[]): string 
 }
 
 export async function createEpubBlob(book: BookDocument): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const identifier = globalThis.crypto?.randomUUID?.() ?? `shinian-${Date.now()}`;
   const chapterFiles = book.chapters.map(

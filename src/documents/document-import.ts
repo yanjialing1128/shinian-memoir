@@ -274,22 +274,23 @@ async function readDocumentText(file: File): Promise<string> {
     const pdfjs = await import('pdfjs-dist');
     const workerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-    const pages: string[] = [];
-
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
-      const page = await pdf.getPage(pageNumber);
-      const content = await page.getTextContent();
-      const pageText = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .trim();
-      if (pageText) {
-        pages.push(pageText);
+    const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+    try {
+      const pdf = await task.promise;
+      const pages: string[] = [];
+      for (let number = 1; number <= pdf.numPages; number += 1) {
+        const page = await pdf.getPage(number);
+        const content = await page.getTextContent();
+        const text = content.items.map(item =>
+          'str' in item ? item.str + (item.hasEOL ? '\n' : '') : '').join('').trim();
+        if (text) pages.push(text);
+        page.cleanup();
       }
+      if (!pages.length) throw new Error('未检测到文字，请先对扫描件进行文字识别。');
+      return pages.join('\n\n');
+    } finally {
+      await task.destroy();
     }
-
-    return pages.join('\n\n');
   }
 
   const text = await file.text();

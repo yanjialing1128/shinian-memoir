@@ -3,6 +3,9 @@ import { parseMemoirMarkdown, serializeMemoirMarkdown } from './file-format';
 import {
   createEmptyLibraryState,
   loadLibraryState,
+  LIBRARY_STORAGE_KEY,
+  LEGACY_LIBRARY_STORAGE_KEY,
+  LEGACY_MEMORY_STORAGE_KEY,
   parseStoredLibraryState,
   saveLibraryState,
   type LibraryState,
@@ -60,8 +63,8 @@ interface DesktopMeta {
   readonly backupDirectoryName?: string | null;
 }
 
-function orderedMemories(state: LibraryState): readonly MemoryEntry[] {
-  if (state.orderMode === 'auto') return sortMemories(state.memories).map((entry) => entry.item);
+export function orderedMemories(state: LibraryState): readonly MemoryEntry[] {
+  if (state.orderMode === 'auto') return sortMemories(state.memories, state.school).map((entry) => entry.item);
   return [...state.memories].sort((left, right) => {
     const leftOrder = left.manualOrder ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = right.manualOrder ?? Number.MAX_SAFE_INTEGER;
@@ -73,187 +76,189 @@ function memoirFileName(id: string): string {
   return `${id.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')}.md`;
 }
 
+interface StoredFile {
+  readonly path: string;
+  readonly source: string;
+  readonly canonical: string;
+}
+
 export class FileLibraryRepository implements LibraryRepository {
   readonly kind = 'tauri' as const;
+  private readonly files = new Map<string, StoredFile>();
+  private metaSource: string | null = null;
+  private ready = false;
+  private lastSaved: LibraryState | null = null;
 
   constructor(private readonly options: FileRepositoryOptions) {}
 
-  private async writeMeta(state: LibraryState): Promise<void> {
+  private async assertUnchanged(path: string, source: string | null): Promise<void> {
+    const { adapter } = this.options;
+    const current = await adapter.exists(path) ? await adapter.readText(path) : null;
+    if (source !== current) {
+      throw new Error('本地文件已被其他程序修改。请先导出当前数据，再重新打开拾年。');
+    }
+  }
+
+  private async writeAll(state: LibraryState): Promise<void> {
+    const { adapter, metaPath, memoirDirectory, joinPath } = this.options;
     const meta: DesktopMeta = {
       version: 1,
       preface: state.book.preface,
       afterword: state.book.afterword,
       groups: [...new Set(state.memories.map((memory) => memory.bookGroup).filter(Boolean))],
-      middleSchoolStartYear: this.options.middleSchoolStartYear,
-      highSchoolStartYear: this.options.highSchoolStartYear,
+      ...state.school,
       orderMode: state.orderMode,
       book: state.book,
       people: state.people,
       backupDirectoryName: state.backupDirectoryName,
     };
-    await this.options.adapter.writeText(this.options.metaPath, JSON.stringify(meta, null, 2));
-  }
-
-  private async writeMemories(state: LibraryState): Promise<ReadonlySet<string>> {
-    const expected = new Set<string>();
-    const ordered = orderedMemories(state);
-    for (const [index, memory] of ordered.entries()) {
-      const fileName = memoirFileName(memory.id);
-      expected.add(fileName);
-      await this.options.adapter.writeText(
-        await this.options.joinPath(this.options.memoirDirectory, fileName),
-        serializeMemoirMarkdown(memory, index + 1),
-      );
+    const metaText = JSON.stringify(meta, null, 2);
+    if (this.lastSaved && this.lastSaved.memories === state.memories &&
+        this.lastSaved.orderMode === state.orderMode && this.lastSaved.school === state.school) {
+      // Book settings and person corrections do not change any Markdown.
+      if (metaText !== this.metaSource) {
+        await this.assertUnchanged(metaPath, this.metaSource);
+        await adapter.writeText(metaPath, metaText);
+        this.metaSource = metaText;
+      }
+      return;
     }
-    return expected;
-  }
+    this.lastSaved = null;
+    const keep = new Set<string>();
+    const paths = new Set<string>();
+    const pending = new Map<string, StoredFile>();
+    for (const [index, memory] of orderedMemories(state).entries()) {
+      const previous = this.files.get(memory.id);
+      const path = previous?.path ?? await joinPath(memoirDirectory, memoirFileName(memory.id));
+      if (keep.has(memory.id) || paths.has(path.toLowerCase())) {
+        throw new Error('篇目标识重复，已停止保存。');
+      }
+      keep.add(memory.id);
+      paths.add(path.toLowerCase());
+      const canonical = serializeMemoirMarkdown(memory, index + 1);
+      if (canonical === previous?.canonical) continue;
+      await this.assertUnchanged(path, previous?.source ?? null);
+      pending.set(memory.id, { path, source: canonical, canonical });
+    }
 
-  private async removeStaleMemoirFiles(expected: ReadonlySet<string>): Promise<void> {
-    const entries = await this.options.adapter.listDirectory(this.options.memoirDirectory);
-    await Promise.all(
-      entries
-        .filter((entry) => entry.isFile && entry.name.toLowerCase().endsWith('.md'))
-        .filter((entry) => !expected.has(entry.name))
-        .map(async (entry) =>
-          this.options.adapter.remove(
-            await this.options.joinPath(this.options.memoirDirectory, entry.name),
-          ),
-        ),
-    );
-  }
+    // Only delete files we successfully parsed and still own. Never sweep the directory.
+    const removed = [...this.files].filter(([id]) => !keep.has(id));
+    for (const [, file] of removed) await this.assertUnchanged(file.path, file.source);
+    if (metaText !== this.metaSource) await this.assertUnchanged(metaPath, this.metaSource);
 
-  private async writeAll(state: LibraryState): Promise<void> {
-    const expected = await this.writeMemories(state);
-    await this.removeStaleMemoirFiles(expected);
-    await this.writeMeta(state);
+    for (const [id, file] of pending) {
+      await adapter.writeText(file.path, file.source);
+      this.files.set(id, file);
+    }
+    if (metaText !== this.metaSource) {
+      await adapter.writeText(metaPath, metaText);
+      this.metaSource = metaText;
+    }
+    for (const [id, file] of removed) {
+      await adapter.remove(file.path);
+      this.files.delete(id);
+    }
+    this.lastSaved = state;
   }
 
   private async loadMemories(): Promise<readonly MemoryEntry[]> {
-    const entries = await this.options.adapter.listDirectory(this.options.memoirDirectory);
+    const { adapter, memoirDirectory, joinPath } = this.options;
+    const entries = await adapter.listDirectory(memoirDirectory);
     const memories: MemoryEntry[] = [];
     for (const entry of entries) {
       if (!entry.isFile || !entry.name.toLowerCase().endsWith('.md')) continue;
-      const text = await this.options.adapter.readText(
-        await this.options.joinPath(this.options.memoirDirectory, entry.name),
-      );
-      const memory = parseMemoirMarkdown(text);
-      if (memory) memories.push(memory);
+      const path = await joinPath(memoirDirectory, entry.name);
+      const source = await adapter.readText(path);
+      const memory = parseMemoirMarkdown(source);
+      if (!memory) continue;
+      if (this.files.has(memory.id)) throw new Error('检测到重复篇目标识，请先检查 memoirs 目录中的副本。');
+      this.files.set(memory.id, {
+        path, source, canonical: serializeMemoirMarkdown(memory, (memory.manualOrder ?? 0) + 1),
+      });
+      memories.push(memory);
     }
-    return memories.sort((left, right) => {
-      const leftOrder = left.manualOrder ?? Number.MAX_SAFE_INTEGER;
-      const rightOrder = right.manualOrder ?? Number.MAX_SAFE_INTEGER;
-      return leftOrder - rightOrder || left.createdAt.localeCompare(right.createdAt);
-    });
+    return memories.sort((a, b) =>
+      (a.manualOrder ?? Infinity) - (b.manualOrder ?? Infinity) || a.createdAt.localeCompare(b.createdAt));
   }
 
-  private async loadMeta(): Promise<{
-    readonly state: LibraryState;
-    readonly middleSchoolStartYear: number;
-    readonly highSchoolStartYear: number;
-  }> {
-    if (!(await this.options.adapter.exists(this.options.metaPath))) {
-      return {
-        state: createEmptyLibraryState(),
-        middleSchoolStartYear: this.options.middleSchoolStartYear,
-        highSchoolStartYear: this.options.highSchoolStartYear,
-      };
+  private async loadMeta(): Promise<LibraryState> {
+    const { adapter, metaPath, middleSchoolStartYear, highSchoolStartYear } = this.options;
+    if (!(await adapter.exists(metaPath))) {
+      return { ...createEmptyLibraryState(), school: { middleSchoolStartYear, highSchoolStartYear } };
     }
 
-    const raw = await this.options.adapter.readText(this.options.metaPath);
+    this.metaSource = await adapter.readText(metaPath);
     try {
-      const meta = JSON.parse(raw) as DesktopMeta;
-      const state = parseStoredLibraryState(
-        JSON.stringify({
-          version: 3,
-          memories: [],
-          orderMode: meta.orderMode,
-          book: meta.book
-            ? {
-                ...meta.book,
-                preface: meta.preface ?? meta.book.preface,
-                afterword: meta.afterword ?? meta.book.afterword,
-              }
-            : { preface: meta.preface, afterword: meta.afterword },
-          people: meta.people,
-          backupDirectoryName: meta.backupDirectoryName,
-        }),
-      );
-      return {
-        state,
-        middleSchoolStartYear:
-          Number.isInteger(meta.middleSchoolStartYear) && meta.middleSchoolStartYear > 1900
-            ? meta.middleSchoolStartYear
-            : this.options.middleSchoolStartYear,
-        highSchoolStartYear:
-          Number.isInteger(meta.highSchoolStartYear) && meta.highSchoolStartYear > 1900
-            ? meta.highSchoolStartYear
-            : this.options.highSchoolStartYear,
-      };
+      const meta = JSON.parse(this.metaSource) as DesktopMeta;
+      if (meta.version !== 1) throw new Error();
+      return parseStoredLibraryState(JSON.stringify({
+        version: 3,
+        memories: [],
+        school: { middleSchoolStartYear: meta.middleSchoolStartYear, highSchoolStartYear: meta.highSchoolStartYear },
+        orderMode: meta.orderMode,
+        book: {
+          ...meta.book,
+          preface: meta.preface ?? meta.book?.preface,
+          afterword: meta.afterword ?? meta.book?.afterword,
+        },
+        people: meta.people,
+        backupDirectoryName: meta.backupDirectoryName,
+      }));
     } catch {
-      return {
-        state: createEmptyLibraryState(),
-        middleSchoolStartYear: this.options.middleSchoolStartYear,
-        highSchoolStartYear: this.options.highSchoolStartYear,
-      };
+      throw new Error('无法读取 meta.json，已停止写入。请检查文件或从备份恢复。');
     }
   }
 
   async load(): Promise<LibraryLoadResult> {
+    this.ready = false;
+    this.lastSaved = null;
+    this.files.clear();
+    this.metaSource = null;
     await this.options.adapter.ensureDirectory(this.options.memoirDirectory);
+    const meta = await this.loadMeta();
     const memories = await this.loadMemories();
-
-    if (memories.length > 0) {
-      const meta = await this.loadMeta();
-      return {
-        state: { ...meta.state, version: 3, memories },
-        migratedCount: 0,
-        middleSchoolStartYear: meta.middleSchoolStartYear,
-        highSchoolStartYear: meta.highSchoolStartYear,
-      };
+    let state: LibraryState = { ...meta, memories };
+    let migratedCount = 0;
+    if (this.metaSource === null) {
+      // Resume interrupted migration, keeping any files already written.
+      const legacy = this.options.loadLegacyState();
+      const missing = legacy.memories.filter((memory) => !this.files.has(memory.id));
+      if (legacy.memories.length && (!memories.length || missing.length < legacy.memories.length)) {
+        state = { ...legacy, memories: [...memories, ...missing] };
+        await this.writeAll(state);
+        this.options.clearLegacyStorage();
+        migratedCount = missing.length;
+      }
     }
-
-    const legacy = this.options.loadLegacyState();
-    if (legacy.memories.length > 0) {
-      await this.writeAll(legacy);
-      this.options.clearLegacyStorage();
-      return {
-        state: legacy,
-        migratedCount: legacy.memories.length,
-        middleSchoolStartYear: this.options.middleSchoolStartYear,
-        highSchoolStartYear: this.options.highSchoolStartYear,
-      };
-    }
-
-    return {
-      state: createEmptyLibraryState(),
-      migratedCount: 0,
-      middleSchoolStartYear: this.options.middleSchoolStartYear,
-      highSchoolStartYear: this.options.highSchoolStartYear,
-    };
+    this.lastSaved = state;
+    this.ready = true;
+    return { state, migratedCount, ...state.school };
   }
 
   async save(state: LibraryState): Promise<void> {
-    await this.options.adapter.ensureDirectory(this.options.memoirDirectory);
+    if (!this.ready) throw new Error('请先成功加载本地数据。');
     await this.writeAll(state);
   }
 }
 
 export class BrowserLibraryRepository implements LibraryRepository {
   readonly kind = 'browser' as const;
+  private source: string | null | undefined;
 
   load(): Promise<LibraryLoadResult> {
-    return Promise.resolve({
-      state: loadLibraryState(localStorage),
-      migratedCount: 0,
-      middleSchoolStartYear: 2003,
-      highSchoolStartYear: 2006,
-    });
+    const state = loadLibraryState(localStorage);
+    this.source = localStorage.getItem(LIBRARY_STORAGE_KEY);
+    return Promise.resolve({ state, migratedCount: 0, ...state.school });
   }
 
   save(state: LibraryState): Promise<void> {
+    if (localStorage.getItem(LIBRARY_STORAGE_KEY) !== this.source) {
+      return Promise.reject(new Error('其他窗口已修改篇目。请先导出当前数据，再重新打开拾年。'));
+    }
     if (!saveLibraryState(localStorage, state)) {
       return Promise.reject(new Error('浏览器本地存储写入失败。'));
     }
+    this.source = localStorage.getItem(LIBRARY_STORAGE_KEY);
     return Promise.resolve();
   }
 }
@@ -273,7 +278,11 @@ async function createTauriRepository(): Promise<LibraryRepository> {
     middleSchoolStartYear: 2003,
     highSchoolStartYear: 2006,
     loadLegacyState: () => loadLibraryState(localStorage),
-    clearLegacyStorage: () => localStorage.clear(),
+    clearLegacyStorage: () => {
+      for (const key of [LIBRARY_STORAGE_KEY, LEGACY_LIBRARY_STORAGE_KEY, LEGACY_MEMORY_STORAGE_KEY]) {
+        localStorage.removeItem(key);
+      }
+    },
     adapter: {
       ensureDirectory: (path) => fs.mkdir(path, { recursive: true }),
       listDirectory: async (path) =>
@@ -283,7 +292,16 @@ async function createTauriRepository(): Promise<LibraryRepository> {
         })),
       exists: (path) => fs.exists(path),
       readText: (path) => fs.readTextFile(path),
-      writeText: (path, content) => fs.writeTextFile(path, content),
+      writeText: async (path, content) => {
+        const temporary = path + '.' + crypto.randomUUID() + '.tmp';
+        try {
+          await fs.writeTextFile(temporary, content);
+          await fs.rename(temporary, path);
+        } catch (error) {
+          await fs.remove(temporary).catch(() => undefined);
+          throw error;
+        }
+      },
       remove: (path) => fs.remove(path),
     },
   });

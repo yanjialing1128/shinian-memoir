@@ -223,7 +223,7 @@ export function renderBookHtml(book: BookDocument): string {
       --wood: #8b6f47;
       --serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif;
       --sans: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-          --desk: #e6e1d9;
+      --desk: #e6e1d9;
       --page-line: #d9d3ca;
       --toc-dot: #bdb5aa;
       --toc-sub: #5f5a54;
@@ -231,7 +231,8 @@ export function renderBookHtml(book: BookDocument): string {
       --time-rule: #c8c0b6;
       --print-paper: #ffffff;
       --chapter-title-size: 20px;
-      --folio-size: 11px;}
+      --folio-size: 11px;
+    }
     * { box-sizing: border-box; }
     html { background: var(--desk); }
     body { margin: 0; color: var(--ink); background: var(--desk); font-family: var(--serif); }
