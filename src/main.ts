@@ -1,3 +1,4 @@
+import { byWritingDate, localDay } from './time/writing-date';
 import './style.css';
 import { bookFileName, renderBookHtml } from './book/render-book';
 import { buildBook, type BookDocument } from './book/build-book';
@@ -121,6 +122,9 @@ const forgetBackupButton = requireElement<HTMLButtonElement>('#forget-backup-but
 const backupStatus = requireElement<HTMLParagraphElement>('#backup-status');
 const timelineList = requireElement<HTMLDivElement>('#timeline-list');
 const timelineOrderMode = requireElement<HTMLSelectElement>('#timeline-order-mode');
+let writtenView = false;
+const writtenOrder = requireElement<HTMLSelectElement>('#written-order');
+const writtenGroup = requireElement<HTMLSelectElement>('#written-group');
 const timelineGroupMode = requireElement<HTMLSelectElement>('#timeline-group-mode');
 const timelineSelectedCount = requireElement<HTMLElement>('#timeline-selected-count');
 const timelineBatchTime = requireElement<HTMLInputElement>('#timeline-batch-time');
@@ -305,6 +309,7 @@ function getVisibleMemories(): readonly MemoryEntry[] {
     (memory) =>
       memory.title.toLocaleLowerCase('zh-CN').includes(term) ||
       memory.body.toLocaleLowerCase('zh-CN').includes(term) ||
+      Boolean(memory.writtenOn?.includes(term)) ||
       memory.timeText.toLocaleLowerCase('zh-CN').includes(term) ||
       memory.bookGroup.toLocaleLowerCase('zh-CN').includes(term),
   );
@@ -456,7 +461,7 @@ function createEntryCard(memory: MemoryEntry, position: number, manualMode: bool
   meta.className = 'entry-card__meta';
   const rawTime = document.createElement('span');
   rawTime.className = 'raw-time';
-  rawTime.textContent = memory.timeText;
+  rawTime.textContent = memory.timeText + (memory.writtenOn ? ' · 写于 ' + memory.writtenOn : '');
   meta.append(rawTime);
   if (memory.bookGroup) {
     const group = document.createElement('span');
@@ -505,6 +510,13 @@ function renderEntryList(): void {
 }
 
 function timelineGroupFor(memory: MemoryEntry): { readonly key: string; readonly title: string } {
+  if (writtenView) {
+    if (writtenGroup.value === 'none') return { key: 'all', title: '全部篇目' };
+    const day = memory.writtenOn;
+    if (!day) return { key: 'unknown', title: '写作日期待补' };
+    const title = day.slice(0, 4) + '年' + (writtenGroup.value === 'month' ? Number(day.slice(5, 7)) + '月' : '');
+    return { key: title, title };
+  }
   const mode = timelineGroupMode.value;
   if (mode === 'none') return { key: 'all', title: '全部篇目' };
   if (mode === 'group') {
@@ -571,7 +583,7 @@ function createTimelineDragHandle(enabled: boolean): HTMLButtonElement {
 function createTimelineRow(memory: MemoryEntry): HTMLElement {
   const parsed = parseTime(memory.timeText, library.school);
   const row = document.createElement('article');
-  const manualMode = library.orderMode === 'manual';
+  const manualMode = !writtenView && library.orderMode === 'manual';
   row.className = manualMode ? 'timeline-row is-manual' : 'timeline-row';
   row.dataset.id = memory.id;
   row.draggable = false;
@@ -599,10 +611,12 @@ function createTimelineRow(memory: MemoryEntry): HTMLElement {
   const rawTime = memory.timeText.trim();
   if (rawTime) {
     const rawTimeLabel = document.createElement('span');
-    rawTimeLabel.textContent = rawTime;
+    const written = memory.writtenOn ? '写于 ' + memory.writtenOn : '写作日期待补';
+    rawTimeLabel.textContent = writtenView ? written : '回忆 · ' + rawTime;
     const precisionLabel = document.createElement('span');
     precisionLabel.className = 'timeline-row__precision';
-    precisionLabel.textContent = parsed.resolved ? parsed.normalized : timelinePrecisionLabel(parsed.precision);
+    precisionLabel.textContent = writtenView ? '回忆 · ' + rawTime : written;
+    rawTimeLabel.title = parsed.resolved ? parsed.normalized : timelinePrecisionLabel(parsed.precision);
     meta.append(rawTimeLabel, precisionLabel);
   }
   main.append(title, meta);
@@ -640,7 +654,9 @@ function createTimelineRow(memory: MemoryEntry): HTMLElement {
 }
 
 function renderTimelineView(): void {
-  const memories = getTimelineMemories();
+  const memories = writtenView
+    ? byWritingDate(getTimelineMemories(), writtenOrder.value === 'asc')
+    : getTimelineMemories();
   timelineList.replaceChildren();
   timelineSelectedCount.textContent = `已选 ${timelineSelection.size} 篇`;
   timelineBatchActions.hidden = timelineSelection.size === 0;
@@ -727,7 +743,7 @@ function renderBookPanel(): void {
   const count = library.memories.filter((memory) => memory.includedInBook).length;
   selectedCount.textContent = `已选 ${count} 篇`;
   previewBookButton.disabled = count === 0;
-  bookStatus.textContent = count === 0 ? '至少选择一篇，才能生成书稿。' : `${count} 篇会按当前时间线顺序进入书稿。`;
+  bookStatus.textContent = count === 0 ? '至少选择一篇，才能生成书稿。' : count + ' 篇按' + (library.orderMode === 'manual' ? '手动顺序' : '回忆时间') + '编排。';
   bookStatus.dataset.tone = count === 0 ? 'error' : 'neutral';
   renderBookSelectionList();
 }
@@ -746,7 +762,8 @@ function getEditorBody(): HTMLTextAreaElement | null {
 function draftValues() {
   const title = editorSurface.querySelector<HTMLInputElement>('[name="title"]')?.value ?? '';
   const timeText = editorSurface.querySelector<HTMLInputElement>('[name="timeText"]')?.value ?? '';
-  return { id: selectedMemoryId, title, timeText, body: getEditorBody()?.value ?? '' };
+  const writtenOn = editorSurface.querySelector<HTMLInputElement>('[name="writtenOn"]')?.value ?? '';
+  return { id: selectedMemoryId, title, timeText, writtenOn, body: getEditorBody()?.value ?? '' };
 }
 
 function clearDraft(): void {
@@ -768,7 +785,7 @@ function restoreDraft(): void {
   if (!draft || typeof draft.title !== 'string' || typeof draft.body !== 'string' ||
       typeof draft.timeText !== 'string') return;
   const original = library.memories.find(memory => memory.id === draft.id);
-  if (original && original.title === draft.title.trim() && original.body === draft.body.trim() &&
+  if (original && (original.writtenOn ?? '') === (draft.writtenOn ?? '') && original.title === draft.title.trim() && original.body === draft.body.trim() &&
       original.timeText === (draft.timeText.trim() || '时间待考')) {
     clearDraft();
     return;
@@ -777,8 +794,8 @@ function restoreDraft(): void {
   isCreatingMemory = true;
   selectedMemoryId = null;
   renderEditorSurface();
-  for (const key of ['title', 'timeText', 'body'] as const) {
-    requireElement<HTMLInputElement | HTMLTextAreaElement>('#editor-surface [name="' + key + '"]').value = draft[key];
+  for (const key of ['title', 'timeText', 'writtenOn', 'body'] as const) {
+    requireElement<HTMLInputElement | HTMLTextAreaElement>('#editor-surface [name="' + key + '"]').value = draft[key] ?? '';
   }
   dirty = true;
   updateWritingInfo();
@@ -816,6 +833,7 @@ function saveEditorDraft(automatic = false): boolean {
     return true;
   }
   const draft = draftValues();
+  const writtenOn = draft.writtenOn;
   const title = draft.title.trim();
   const timeText = draft.timeText.trim() || '时间待考';
   const body = draft.body.trim();
@@ -827,8 +845,8 @@ function saveEditorDraft(automatic = false): boolean {
   }
   const previous = library.memories.find(memory => memory.id === selectedMemoryId);
   const next = previous
-    ? updateMemory(previous, { title, timeText, body, titleOrigin: title === previous.title ? previous.titleOrigin : 'manual' })
-    : createMemory({ title, timeText, body, titleOrigin: 'manual' });
+    ? updateMemory(previous, { title, timeText, writtenOn, body, titleOrigin: title === previous.title ? previous.titleOrigin : 'manual' })
+    : createMemory({ title, timeText, writtenOn, body, titleOrigin: 'manual' });
   const memories = previous ? library.memories.map(item => item === previous ? next : item) : [...library.memories, next];
   selectedMemoryId = next.id;
   isCreatingMemory = false;
@@ -912,7 +930,28 @@ function renderEditorSurface(): void {
   preview.className = 'time-preview';
   const timeRow = document.createElement('div');
   timeRow.className = 'writing-date';
-  timeRow.append(timeInput, preview);
+  const eventField = document.createElement('label');
+  eventField.className = 'date-field';
+  eventField.append('回忆发生于', timeInput);
+  timeInput.placeholder = '初二下学期、2018年秋…';
+  const writtenField = document.createElement('label');
+  writtenField.className = 'date-field date-field--written';
+  const writtenInput = document.createElement('input');
+  writtenInput.name = 'writtenOn';
+  writtenInput.type = 'date';
+  writtenInput.value = memory ? memory.writtenOn ?? '' : localDay();
+  writtenField.append('写于', writtenInput);
+  const today = document.createElement('button');
+  today.type = 'button';
+  today.className = 'today-button';
+  today.textContent = '今天';
+  today.addEventListener('click', event => {
+    event.preventDefault();
+    writtenInput.value = localDay();
+    markEditorDirty();
+  });
+  writtenField.append(today);
+  timeRow.append(eventField, writtenField, preview);
   header.append(titleInput, timeRow);
 
   const bodyInput = document.createElement('textarea');
@@ -999,6 +1038,7 @@ function renderDataSearchResults(): void {
     (memory) =>
       memory.title.toLocaleLowerCase('zh-CN').includes(term) ||
       memory.body.toLocaleLowerCase('zh-CN').includes(term) ||
+      Boolean(memory.writtenOn?.includes(term)) ||
       memory.timeText.toLocaleLowerCase('zh-CN').includes(term) ||
       memory.bookGroup.toLocaleLowerCase('zh-CN').includes(term),
   );
@@ -1106,6 +1146,7 @@ function openEditDialog(memory: MemoryEntry): void {
   idInput.value = memory.id;
   titleInput.value = memory.title;
   timeField.value = memory.timeText;
+  requireElement<HTMLInputElement>('#edit-form [name=writtenOn]').value = memory.writtenOn ?? '';
   groupField.value = memory.bookGroup;
   bodyField.value = memory.body;
   editStatus.textContent = '';
@@ -1146,7 +1187,7 @@ function renderImportDrafts(): void {
       label.className = 'field';
       label.append(labelText);
       const input = document.createElement('input');
-      input.type = 'text';
+      input.type = role === 'import-written' ? 'date' : 'text';
       input.value = value;
       input.placeholder = placeholder;
       input.dataset.role = role;
@@ -1155,7 +1196,8 @@ function renderImportDrafts(): void {
     };
     fields.append(
       makeField('标题', 'import-title', draft.title),
-      makeField('时间', 'import-time', draft.timeText, '例如：2018年秋'),
+      makeField('写作日期', 'import-written', draft.writtenOn),
+      makeField('回忆时间', 'import-time', draft.timeText, '例如：2018年秋'),
       makeField('成书分组', 'import-group', '', '可留空'),
     );
 
@@ -1224,6 +1266,7 @@ function confirmImport(): void {
     newMemories.push(createMemory({
       title: titleText,
       timeText: time?.value.trim() || '时间待考',
+      writtenOn: card.querySelector<HTMLInputElement>('[data-role="import-written"]')?.value ?? '',
       body: draft.body,
       sourceFileName: draft.sourceFileName,
       titleOrigin: draft.titleGenerated && titleText === draft.title ? 'generated' : 'original',
@@ -1635,6 +1678,25 @@ timelineOrderMode.addEventListener('change', () => {
   renderWorkspace();
 });
 timelineGroupMode.addEventListener('change', renderTimelineView);
+writtenGroup.addEventListener('change', renderTimelineView);
+writtenOrder.addEventListener('change', renderTimelineView);
+const axes = document.querySelectorAll<HTMLButtonElement>('[data-axis]');
+axes.forEach(button => button.addEventListener('click', () => {
+  const next = button.dataset.axis === 'written';
+  if (next === writtenView) return;
+  writtenView = next;
+  axes.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  timelineOrderMode.parentElement!.hidden = writtenView;
+  timelineGroupMode.parentElement!.hidden = writtenView;
+  writtenOrder.hidden = writtenGroup.hidden = !writtenView;
+  timelineSelection.clear();
+  timelineBatchTime.value = '';
+  timelineBatchTime.type = writtenView ? 'date' : 'text';
+  timelineBatchTimeButton.textContent = writtenView ? '批量改写作日期' : '批量改回忆时间';
+  requireElement('#axis-caption').textContent = writtenView
+    ? '按落笔日期回看写作记录，书稿顺序保持不变。' : '按故事发生的时间回看往事。';
+  renderTimelineView();
+}));
 timelineClearSelectionButton.addEventListener('click', () => {
   timelineSelection.clear();
   renderTimelineView();
@@ -1652,7 +1714,7 @@ timelineBatchTimeButton.addEventListener('click', () => {
     return;
   }
   const memories = library.memories.map((memory) =>
-    timelineSelection.has(memory.id) ? updateMemory(memory, { timeText }) : memory,
+    timelineSelection.has(memory.id) ? updateMemory(memory, writtenView ? { writtenOn: timeText } : { timeText }) : memory,
   );
   timelineSelection.clear();
   timelineBatchTime.value = '';
@@ -1713,7 +1775,7 @@ function finishTimelinePointerDrag(commit: boolean): void {
 }
 
 timelineList.addEventListener('pointerdown', (event) => {
-  if (library.orderMode !== 'manual' || event.button !== 0) return;
+  if (writtenView || library.orderMode !== 'manual' || event.button !== 0) return;
   const target = event.target;
   if (!(target instanceof Element)) return;
   const handle = target.closest<HTMLButtonElement>('.timeline-drag-handle');
@@ -1813,6 +1875,7 @@ editForm.addEventListener('submit', (event) => {
   const formData = new FormData(editForm);
   const id = String(formData.get('id') ?? '');
   const title = String(formData.get('title') ?? '').trim();
+  const writtenOn = String(formData.get('writtenOn') ?? '');
   const timeText = String(formData.get('timeText') ?? '').trim() || '时间待考';
   const bookGroup = String(formData.get('bookGroup') ?? '').trim();
   const body = String(formData.get('body') ?? '').trim();
@@ -1829,6 +1892,7 @@ editForm.addEventListener('submit', (event) => {
         ? updateMemory(memory, {
             title,
             timeText,
+            writtenOn,
             body,
             bookGroup,
             titleOrigin: title === existing.title ? existing.titleOrigin : 'manual',
@@ -1837,7 +1901,7 @@ editForm.addEventListener('submit', (event) => {
     );
     persist({ ...library, memories });
   } else {
-    const newMemory = createMemory({ title, timeText, body, bookGroup, titleOrigin: 'manual' });
+    const newMemory = createMemory({ title, timeText, writtenOn, body, bookGroup, titleOrigin: 'manual' });
     const original = [...library.memories, newMemory];
     const memories = library.orderMode === 'manual' ? withNormalizedManualOrder(original) : original;
     persist({ ...library, memories });

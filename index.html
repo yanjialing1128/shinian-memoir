@@ -40,7 +40,7 @@
               <span id="search-status" class="sidebar-search__status"></span>
             </label>
             <div class="sidebar-order" role="group" aria-label="排序方式">
-              <button class="sidebar-order__button is-active" type="button" data-order-mode="auto">按时间</button>
+              <button class="sidebar-order__button is-active" type="button" data-order-mode="auto">回忆时间</button>
               <button class="sidebar-order__button" type="button" data-order-mode="manual">手动顺序</button>
             </div>
             <div id="entry-list" class="sidebar-entry-list"></div>
@@ -50,10 +50,16 @@
       </section>
 
       <section id="view-timeline" class="app-view" data-view-panel="timeline" hidden>
-        <div class="view-heading"><div><p class="section-kicker">TIMELINE</p><h1>时间线</h1></div><p>全篇总览、顺序调整和批量整理。</p></div>
+        <div class="view-heading"><div><p class="section-kicker">TIMELINE</p><h1>时间线</h1></div><p><span id="axis-caption">按故事发生的时间回看往事。</span></p></div>
         <div class="timeline-toolbar">
           <div class="timeline-toolbar__base">
-            <label class="inline-field"><span>排序</span><select id="timeline-order-mode"><option value="auto">按时间</option><option value="manual">手动顺序</option></select></label>
+            <div class="axis-switch" role="group" aria-label="时间线">
+              <button type="button" data-axis="event" aria-pressed="true">回忆时间</button>
+              <button type="button" data-axis="written" aria-pressed="false">写作日期</button>
+            </div>
+            <select id="written-order" aria-label="写作顺序" hidden><option value="desc">最近写的在前</option><option value="asc">最早写的在前</option></select>
+            <select id="written-group" aria-label="写作日期分组" hidden><option value="month">按月</option><option value="year">按年</option><option value="none">不分组</option></select>
+            <label class="inline-field"><span>排序</span><select id="timeline-order-mode"><option value="auto">按回忆时间</option><option value="manual">手动顺序</option></select></label>
             <label class="inline-field"><span>分组显示</span><select id="timeline-group-mode"><option value="year">按年份</option><option value="stage">按学段</option><option value="group">按成书分组</option><option value="none">不分组</option></select></label>
           </div>
           <div id="timeline-batch-actions" class="timeline-batch-actions" hidden>
@@ -154,7 +160,7 @@
       <form id="edit-form">
         <div class="modal__header"><div><p class="section-kicker">EDIT</p><h2>整理这一篇</h2></div><button class="icon-button" type="button" data-close-dialog="edit-dialog" aria-label="关闭">×</button></div>
         <input name="id" type="hidden" />
-        <div class="form-grid form-grid--three"><label class="field"><span class="field__label">标题</span><input name="title" type="text" maxlength="80" required /></label><label class="field"><span class="field__label">时间</span><input name="timeText" type="text" maxlength="80" required /></label><label class="field"><span class="field__label">成书分组</span><input name="bookGroup" type="text" maxlength="30" list="group-options" placeholder="可留空" /></label></div>
+        <div class="form-grid form-grid--three"><label class="field"><span class="field__label">标题</span><input name="title" type="text" maxlength="80" required /></label><label class="field"><span class="field__label">回忆时间</span><input name="timeText" type="text" maxlength="80" /></label><label class="field"><span class="field__label">写作日期</span><input type="date" name="writtenOn" /></label><label class="field"><span class="field__label">成书分组</span><input name="bookGroup" type="text" maxlength="30" list="group-options" placeholder="可留空" /></label></div>
         <datalist id="group-options"></datalist>
         <button id="regenerate-title-button" class="text-button text-button--left" type="button">按正文重新生成标题</button>
         <div id="edit-time-preview" class="time-preview"></div>

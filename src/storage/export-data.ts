@@ -17,6 +17,7 @@ export function memoryToMarkdown(memory: MemoryEntry): string {
   return `---
 title: ${yamlString(memory.title)}
 time: ${yamlString(memory.timeText)}
+written_on: ${yamlString(memory.writtenOn ?? '')}
 group: ${yamlString(memory.bookGroup)}
 included_in_book: ${memory.includedInBook}
 title_origin: ${memory.titleOrigin}

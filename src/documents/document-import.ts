@@ -1,7 +1,9 @@
+import { writingDay } from '../time/writing-date';
 import { parseTime } from '../time';
 import { generateTitle } from './title-generator';
 
 export interface ImportedDocumentDraft {
+  readonly writtenOn: string;
   readonly localId: string;
   readonly sourceFileName: string;
   readonly title: string;
@@ -55,7 +57,11 @@ function parseFrontMatter(text: string): FrontMatter {
   for (const line of block.split('\n')) {
     const match = /^([^:：]+)[:：]\s*(.+)$/.exec(line.trim());
     if (match?.[1] && match[2]) {
-      fields.set(match[1].trim().toLowerCase(), match[2].trim());
+      let value = match[2].trim();
+      if (value.startsWith('"') && value.endsWith('"')) {
+        try { value = JSON.parse(value) as string; } catch { /* preserve unescaped text */ }
+      }
+      fields.set(match[1].trim().toLowerCase(), value);
     }
   }
 
@@ -152,6 +158,7 @@ export function analyzeDocument(
     frontMatter.fields.get('标题') ??
     frontMatter.fields.get('题目') ??
     null;
+  let writtenOn = writingDay(frontMatter.fields.get('written_on'));
   let timeText =
     frontMatter.fields.get('time') ??
     frontMatter.fields.get('date') ??
@@ -159,6 +166,14 @@ export function analyzeDocument(
     frontMatter.fields.get('日期') ??
     null;
 
+  // A dated signature can be at either end of the essay.
+  lines = lines.filter((line, index) => {
+    if (index >= 18 && index < lines.length - 3) return true;
+    const date = writingDay(/^(?:写于|写作日期|记录于)\s*[:：]?\s*(.+)$/.exec(line.trim())?.[1]);
+    if (!date || (writtenOn && writtenOn !== date)) return true;
+    writtenOn = date;
+    return false;
+  });
   const inspectLimit = Math.min(lines.length, 18);
   const removedLineIndexes = new Set<number>();
   for (let index = 0; index < inspectLimit; index += 1) {
@@ -239,6 +254,7 @@ export function analyzeDocument(
   return {
     localId: createLocalId(fileName, 0),
     sourceFileName: fileName,
+    writtenOn,
     title: resolvedTitle.title,
     titleGenerated: resolvedTitle.generated,
     timeText: timeText ?? '',

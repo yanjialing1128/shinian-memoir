@@ -1,3 +1,4 @@
+import { localDay, writingDay } from '../time/writing-date';
 import type { TimedItem } from '../time';
 
 export const LIBRARY_STORAGE_KEY = 'shinian-memoir:library:v3';
@@ -12,6 +13,7 @@ export interface MemoryEntry extends TimedItem {
   readonly id: string;
   readonly title: string;
   readonly body: string;
+  readonly writtenOn?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly sourceFileName: string | null;
@@ -71,6 +73,7 @@ export interface StorageLike {
 
 export interface NewMemoryInput {
   readonly title: string;
+  readonly writtenOn?: string;
   readonly timeText: string;
   readonly body: string;
   readonly now?: Date;
@@ -194,6 +197,7 @@ function normalizeMemory(value: unknown, _index: number): MemoryEntry | null {
     id,
     title,
     timeText,
+    writtenOn: writingDay(value.writtenOn),
     body,
     createdAt,
     updatedAt,
@@ -298,6 +302,7 @@ export function createMemory(input: NewMemoryInput): MemoryEntry {
     id,
     title: input.title.trim(),
     timeText: input.timeText.trim(),
+    writtenOn: writingDay(input.writtenOn ?? (input.sourceFileName ? '' : localDay(now))),
     body: input.body.trim(),
     createdAt: timestamp,
     updatedAt: timestamp,

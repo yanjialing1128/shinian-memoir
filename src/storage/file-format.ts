@@ -1,3 +1,4 @@
+import { writingDay } from '../time/writing-date';
 import type { TitleOrigin, MemoryEntry } from './memory-store';
 
 interface FrontMatterValue {
@@ -59,6 +60,7 @@ export function serializeMemoirMarkdown(memory: MemoryEntry, order: number): str
 id: ${JSON.stringify(memory.id)}
 title: ${JSON.stringify(memory.title)}
 time: ${JSON.stringify(memory.timeText)}
+written_on: ${JSON.stringify(memory.writtenOn ?? '')}
 order: ${order}
 group: ${JSON.stringify(memory.bookGroup)}
 inBook: ${memory.includedInBook}
@@ -87,6 +89,7 @@ export function parseMemoirMarkdown(text: string): MemoryEntry | null {
   return {
     id,
     title,
+    writtenOn: writingDay(parsed.fields.written_on),
     timeText: timeText || '时间待考',
     body: parsed.body || '（正文为空）',
     createdAt,
