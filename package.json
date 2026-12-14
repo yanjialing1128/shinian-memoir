@@ -1,6 +1,6 @@
 {
   "name": "shinian-memoir",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "description": "A local-first memoir studio with document import, dictation, custom chapters, EPUB export, people indexing, and folder backup.",

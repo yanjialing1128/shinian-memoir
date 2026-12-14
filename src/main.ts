@@ -1,5 +1,7 @@
+import { promptCard, setupRevisit } from './revisit';
+import './studio.css';
 import { byWritingDate, localDay } from './time/writing-date';
-import './style.css';
+
 import { bookFileName, renderBookHtml } from './book/render-book';
 import { buildBook, type BookDocument } from './book/build-book';
 import { SaveQueue } from './storage/save-queue';
@@ -898,7 +900,7 @@ function renderEditorSurface(): void {
     create.className = 'secondary-button';
     create.textContent = '新的一篇';
     create.addEventListener('click', beginNewMemory);
-    empty.append(mark, title, text, create);
+    empty.append(mark, title, text, promptCard(), create);
     editorSurface.append(empty);
     return;
   }
@@ -1012,6 +1014,11 @@ function renderEditorSurface(): void {
   });
   footer.append(voice, focus, count, status, save, remove);
 
+  if (!memory) {
+    const prompt = promptCard();
+    bodyInput.addEventListener('input', () => { prompt.hidden = Boolean(bodyInput.value); });
+    header.append(prompt);
+  }
   form.append(header, bodyInput, footer);
   form.addEventListener('compositionstart', () => { composing = true; window.clearTimeout(autosaveTimer); });
   form.addEventListener('compositionend', () => { composing = false; markEditorDirty(); });
@@ -2095,5 +2102,10 @@ editDialog.addEventListener('close', () => {
   voiceStatus.textContent = '语音输入使用浏览器中文识别，边说边写入正文。';
 });
 
+setupRevisit(() => library.memories, id => {
+  if (app.inert) return;
+  searchInput.value = '';
+  selectMemory(id);
+});
 void initializeStorage();
 
