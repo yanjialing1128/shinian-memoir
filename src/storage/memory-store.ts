@@ -14,6 +14,8 @@ export interface MemoryEntry extends TimedItem {
   readonly title: string;
   readonly body: string;
   readonly writtenOn?: string;
+  readonly autoTime?: boolean;
+  readonly autoWritten?: boolean;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly sourceFileName: string | null;
@@ -74,6 +76,8 @@ export interface StorageLike {
 export interface NewMemoryInput {
   readonly title: string;
   readonly writtenOn?: string;
+  readonly autoTime?: boolean;
+  readonly autoWritten?: boolean;
   readonly timeText: string;
   readonly body: string;
   readonly now?: Date;
@@ -198,6 +202,8 @@ function normalizeMemory(value: unknown, _index: number): MemoryEntry | null {
     title,
     timeText,
     writtenOn: writingDay(value.writtenOn),
+    autoTime: value.autoTime === true,
+    autoWritten: value.autoWritten === true,
     body,
     createdAt,
     updatedAt,
@@ -302,6 +308,8 @@ export function createMemory(input: NewMemoryInput): MemoryEntry {
     id,
     title: input.title.trim(),
     timeText: input.timeText.trim(),
+    autoTime: input.autoTime ?? false,
+    autoWritten: input.autoWritten ?? false,
     writtenOn: writingDay(input.writtenOn ?? (input.sourceFileName ? '' : localDay(now))),
     body: input.body.trim(),
     createdAt: timestamp,

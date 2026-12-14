@@ -15,21 +15,21 @@
     </aside>
     <div id="app" class="app-shell">
       <header class="app-nav">
-        <div class="app-nav__brand"><strong>拾年</strong><span>山水手记</span></div>
+        <div class="app-nav__brand"><strong>拾年</strong><span>MEMOIR</span></div>
         <nav class="view-nav" aria-label="主导航">
           <button class="view-nav__item is-active" type="button" data-view="writing" aria-current="page">写作</button>
           <button class="view-nav__item" type="button" data-view="timeline">时间线</button>
           <button class="view-nav__item" type="button" data-view="book">成书</button>
           <button class="view-nav__item" type="button" data-view="data">设置与数据</button>
         </nav>
-        <button id="open-revisit" type="button"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18m-13 5h2m4 0h2"/></svg>拾光日历</button>
+        <button id="open-revisit" type="button"><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 10h18m-13 5h2m4 0h2"/></svg>回看日历</button>
       </header>
 
       <section id="view-writing" class="app-view is-active" data-view-panel="writing">
         <div class="writing-room">
           <aside class="library-sidebar" aria-label="篇目目录">
             <header class="sidebar-header">
-              <span class="sidebar-heading">篇目簿</span>
+              <span class="sidebar-heading">我的篇目</span>
               <p id="library-summary" class="library-summary">0 篇</p>
             </header>
             <div class="sidebar-new">
@@ -185,7 +185,7 @@
     </dialog>
 
     <dialog id="revisit" class="modal">
-      <div class="modal__header"><h2>拾光日历</h2><button class="icon-button" data-close-dialog="revisit" aria-label="关闭">×</button></div>
+      <div class="modal__header"><h2>回看日历</h2><button class="icon-button" data-close-dialog="revisit" aria-label="关闭">×</button></div>
       <div class="calendar-body">
         <div><input type="month" min="1000-01" max="9999-12" aria-label="查看月份" /><div class="day-grid"></div></div>
         <div><div class="day-results"></div><button id="random-entry" class="primary-button">随机翻一篇</button></div>

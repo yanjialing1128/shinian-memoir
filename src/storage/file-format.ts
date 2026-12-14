@@ -61,6 +61,8 @@ id: ${JSON.stringify(memory.id)}
 title: ${JSON.stringify(memory.title)}
 time: ${JSON.stringify(memory.timeText)}
 written_on: ${JSON.stringify(memory.writtenOn ?? '')}
+auto_time: ${memory.autoTime ?? false}
+auto_written: ${memory.autoWritten ?? false}
 order: ${order}
 group: ${JSON.stringify(memory.bookGroup)}
 inBook: ${memory.includedInBook}
@@ -89,6 +91,8 @@ export function parseMemoirMarkdown(text: string): MemoryEntry | null {
   return {
     id,
     title,
+    autoTime: parsed.fields.auto_time === true,
+    autoWritten: parsed.fields.auto_written === true,
     writtenOn: writingDay(parsed.fields.written_on),
     timeText: timeText || '时间待考',
     body: parsed.body || '（正文为空）',

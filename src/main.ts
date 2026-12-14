@@ -1,3 +1,4 @@
+import { inferDates } from './time/infer';
 import { promptCard, setupRevisit } from './revisit';
 import './studio.css';
 import { byWritingDate, localDay } from './time/writing-date';
@@ -761,11 +762,46 @@ function getEditorBody(): HTMLTextAreaElement | null {
   return editorSurface.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
 }
 
+function inferEditorDates(): void {
+  const time = editorSurface.querySelector<HTMLInputElement>('.writing-time');
+  const written = editorSurface.querySelector<HTMLInputElement>('[name=writtenOn]');
+  const hint = editorSurface.querySelector<HTMLElement>('.inference');
+  if (!time || !written || !hint) return;
+  const result = inferDates(getEditorBody()?.value ?? '', library.school,
+    editorSurface.querySelector<HTMLInputElement>('.writing-title')?.value);
+  if (time.dataset.auto === 'true') time.value = result.timeText;
+  if (written.dataset.auto === 'true') written.value = result.writtenOn || written.dataset.fallback || '';
+  hint.replaceChildren();
+  const uncertain = time.dataset.auto === 'true' && !result.timeText && result.choices.length > 1;
+  const label = document.createElement('span');
+  label.textContent = uncertain ? '回忆时间待确认' : time.dataset.auto !== 'true' ? '回忆时间已固定'
+    : result.timeText ? '已从内容识别' : '等待正文中的时间线索';
+  hint.append(label);
+  if (uncertain) {
+    for (const value of result.choices.slice(0, 4)) {
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.textContent = value;
+      pick.onclick = () => {
+        time.value = value;
+        time.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      hint.append(pick);
+    }
+  }
+  const origin = document.createElement('span');
+  origin.textContent = written.dataset.auto !== 'true' ? '写作日期已固定'
+    : result.writtenOn ? '日期来自落款' : written.value ? '使用默认日期' : '写作日期待补';
+  hint.append(origin);
+}
+
 function draftValues() {
   const title = editorSurface.querySelector<HTMLInputElement>('[name="title"]')?.value ?? '';
   const timeText = editorSurface.querySelector<HTMLInputElement>('[name="timeText"]')?.value ?? '';
   const writtenOn = editorSurface.querySelector<HTMLInputElement>('[name="writtenOn"]')?.value ?? '';
-  return { id: selectedMemoryId, title, timeText, writtenOn, body: getEditorBody()?.value ?? '' };
+  const autoTime = editorSurface.querySelector<HTMLElement>('.writing-time')?.dataset.auto === 'true';
+  const autoWritten = editorSurface.querySelector<HTMLElement>('[name=writtenOn]')?.dataset.auto === 'true';
+  return { id: selectedMemoryId, title, timeText, writtenOn, autoTime, autoWritten, body: getEditorBody()?.value ?? '' };
 }
 
 function clearDraft(): void {
@@ -799,7 +835,10 @@ function restoreDraft(): void {
   for (const key of ['title', 'timeText', 'writtenOn', 'body'] as const) {
     requireElement<HTMLInputElement | HTMLTextAreaElement>('#editor-surface [name="' + key + '"]').value = draft[key] ?? '';
   }
+  requireElement<HTMLElement>('.writing-time').dataset.auto = String(!!draft.autoTime);
+  requireElement<HTMLElement>('#editor-surface [name=writtenOn]').dataset.auto = String(!!draft.autoWritten);
   dirty = true;
+  inferEditorDates();
   updateWritingInfo();
   renderEntryList();
   editorStatus('dirty', '已恢复草稿 · 保存为新篇');
@@ -819,6 +858,7 @@ function updateWritingInfo(): void {
 
 function markEditorDirty(): void {
   dirty = true;
+  if (!composing) inferEditorDates();
   updateWritingInfo();
   window.clearTimeout(autosaveTimer);
   if (composing) return;
@@ -847,8 +887,8 @@ function saveEditorDraft(automatic = false): boolean {
   }
   const previous = library.memories.find(memory => memory.id === selectedMemoryId);
   const next = previous
-    ? updateMemory(previous, { title, timeText, writtenOn, body, titleOrigin: title === previous.title ? previous.titleOrigin : 'manual' })
-    : createMemory({ title, timeText, writtenOn, body, titleOrigin: 'manual' });
+    ? updateMemory(previous, { title, timeText, writtenOn, autoWritten: draft.autoWritten, autoTime: draft.autoTime, body, titleOrigin: title === previous.title ? previous.titleOrigin : 'manual' })
+    : createMemory({ title, timeText, writtenOn, autoWritten: draft.autoWritten, autoTime: draft.autoTime, body, titleOrigin: 'manual' });
   const memories = previous ? library.memories.map(item => item === previous ? next : item) : [...library.memories, next];
   selectedMemoryId = next.id;
   isCreatingMemory = false;
@@ -892,9 +932,9 @@ function renderEditorSurface(): void {
     mark.className = 'editor-empty__mark';
     mark.textContent = '拾年';
     const title = document.createElement('h1');
-    title.textContent = '从一段记得住的地方开始。';
+    title.textContent = '今天，想记下什么？';
     const text = document.createElement('p');
-    text.textContent = '选择左侧一篇，或新建一篇。';
+    text.textContent = '直接写下故事，在文末署上日期。拾年会帮你整理时间。';
     const create = document.createElement('button');
     create.type = 'button';
     create.className = 'secondary-button';
@@ -926,7 +966,9 @@ function renderEditorSurface(): void {
   timeInput.type = 'text';
   timeInput.maxLength = 80;
   timeInput.placeholder = '时间，例如：初中毕业那年 / 2018年秋';
-  timeInput.value = memory?.timeText ?? '';
+  timeInput.value = memory?.timeText === '时间待考' ? '' : memory?.timeText ?? '';
+  timeInput.dataset.auto = String(!memory || !!memory.autoTime || (!timeInput.value && memory.autoTime === undefined));
+  timeInput.addEventListener('input', () => { timeInput.dataset.auto = 'false'; });
   timeInput.setAttribute('aria-label', '回忆发生的时间');
   const preview = document.createElement('div');
   preview.className = 'time-preview';
@@ -934,33 +976,56 @@ function renderEditorSurface(): void {
   timeRow.className = 'writing-date';
   const eventField = document.createElement('label');
   eventField.className = 'date-field';
-  eventField.append('回忆发生于', timeInput);
-  timeInput.placeholder = '初二下学期、2018年秋…';
+  eventField.append('回忆时间', timeInput);
+  timeInput.placeholder = '根据正文自动识别';
   const writtenField = document.createElement('label');
   writtenField.className = 'date-field date-field--written';
   const writtenInput = document.createElement('input');
   writtenInput.name = 'writtenOn';
   writtenInput.type = 'date';
   writtenInput.value = memory ? memory.writtenOn ?? '' : localDay();
-  writtenField.append('写于', writtenInput);
+  writtenInput.dataset.auto = String(!memory || !!memory.autoWritten);
+  writtenInput.dataset.fallback = memory ? memory.writtenOn ?? '' : localDay();
+  writtenInput.addEventListener('input', () => { writtenInput.dataset.auto = 'false'; });
+  writtenField.append('写作日期', writtenInput);
   const today = document.createElement('button');
   today.type = 'button';
   today.className = 'today-button';
   today.textContent = '今天';
   today.addEventListener('click', event => {
     event.preventDefault();
+    writtenInput.dataset.auto = 'false';
     writtenInput.value = localDay();
     markEditorDirty();
   });
   writtenField.append(today);
   timeRow.append(eventField, writtenField, preview);
-  header.append(titleInput, timeRow);
+  const info = document.createElement('div');
+  info.className = 'inference';
+  const rescan = document.createElement('button');
+  rescan.type = 'button';
+  rescan.className = 'rescan';
+  rescan.textContent = '重新识别';
+  rescan.onclick = () => {
+    const result = inferDates(getEditorBody()?.value ?? '', library.school, titleInput.value);
+    if (!result.timeText && !result.writtenOn && !result.choices.length) {
+      showToast('暂未找到时间信息，原有日期已保留。');
+      return;
+    }
+    if (result.timeText || (!timeInput.value && result.choices.length)) timeInput.dataset.auto = 'true';
+    if (result.writtenOn) writtenInput.dataset.auto = 'true';
+    markEditorDirty();
+  };
+  const tools = document.createElement('div');
+  tools.className = 'date-tools';
+  tools.append(info, rescan);
+  header.append(titleInput, timeRow, tools);
 
   const bodyInput = document.createElement('textarea');
   bodyInput.name = 'body';
   bodyInput.setAttribute('aria-label', '正文');
   bodyInput.className = 'writing-body';
-  bodyInput.placeholder = '从这里开始写……';
+  bodyInput.placeholder = '写下记忆，文末可以直接落款，例如 2026.12.15';
   bodyInput.value = memory?.body ?? '';
 
   const footer = document.createElement('footer');
@@ -1028,6 +1093,8 @@ function renderEditorSurface(): void {
     saveEditorDraft();
   });
   editorSurface.append(form);
+  if (!memory || memory.autoTime || memory.autoWritten) inferEditorDates();
+  else info.textContent = '已保留原有日期';
   updateWritingInfo();
 }
 function renderDataSearchResults(): void {
@@ -1270,10 +1337,15 @@ function confirmImport(): void {
       return;
     }
     const titleText = title?.value.trim() || draft.title;
+    const inferred = inferDates(draft.body, library.school, titleText);
+    const writtenOn = card.querySelector<HTMLInputElement>('[data-role="import-written"]')?.value ?? '';
+    const eventTime = time?.value.trim() ?? '';
     newMemories.push(createMemory({
       title: titleText,
-      timeText: time?.value.trim() || '时间待考',
-      writtenOn: card.querySelector<HTMLInputElement>('[data-role="import-written"]')?.value ?? '',
+      timeText: eventTime || '时间待考',
+      writtenOn,
+      autoTime: inferred.timeText === eventTime && eventTime === draft.timeText,
+      autoWritten: inferred.writtenOn === writtenOn && writtenOn === draft.writtenOn,
       body: draft.body,
       sourceFileName: draft.sourceFileName,
       titleOrigin: draft.titleGenerated && titleText === draft.title ? 'generated' : 'original',
@@ -1721,7 +1793,7 @@ timelineBatchTimeButton.addEventListener('click', () => {
     return;
   }
   const memories = library.memories.map((memory) =>
-    timelineSelection.has(memory.id) ? updateMemory(memory, writtenView ? { writtenOn: timeText } : { timeText }) : memory,
+    timelineSelection.has(memory.id) ? updateMemory(memory, writtenView ? { writtenOn: timeText, autoWritten: false } : { timeText, autoTime: false }) : memory,
   );
   timelineSelection.clear();
   timelineBatchTime.value = '';
@@ -1894,12 +1966,15 @@ editForm.addEventListener('submit', (event) => {
   const existing = id ? library.memories.find((item) => item.id === id) : null;
   let savedMemoryId = existing?.id ?? null;
   if (existing) {
+    const detected = inferDates(body, library.school, title);
     const memories = library.memories.map((memory) =>
       memory.id === id
         ? updateMemory(memory, {
             title,
-            timeText,
-            writtenOn,
+            timeText: memory.autoTime && timeText === memory.timeText ? detected.timeText || '时间待考' : timeText,
+            writtenOn: memory.autoWritten && writtenOn === memory.writtenOn ? detected.writtenOn || writtenOn : writtenOn,
+            autoTime: !!memory.autoTime && timeText === memory.timeText,
+            autoWritten: !!memory.autoWritten && writtenOn === memory.writtenOn,
             body,
             bookGroup,
             titleOrigin: title === existing.title ? existing.titleOrigin : 'manual',

@@ -1,3 +1,4 @@
+import { inferDates } from '../time/infer';
 import { writingDay } from '../time/writing-date';
 import { parseTime } from '../time';
 import { generateTitle } from './title-generator';
@@ -17,15 +18,6 @@ interface FrontMatter {
   readonly fields: ReadonlyMap<string, string>;
   readonly content: string;
 }
-
-const TIME_PATTERNS: readonly RegExp[] = [
-  /(?:大概|大约|可能|好像|似乎|应该|差不多|印象中|记得)?(?:19|20)\d{2}年(?:\d{1,2}月(?:\d{1,2}(?:日|号))?)?(?:的?(?:春|夏|秋|冬)(?:天|季)?)?/,
-  /(?:大概|大约|可能|好像|似乎|应该|差不多|印象中|记得)?(?:19|20)\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?/,
-  /(?:大概|大约|可能|好像|似乎|应该|差不多|印象中|记得)?(?:初|高)[一二三](?:那)?年?(?:的)?(?:上|下)?(?:半)?(?:学期|册|期)?/,
-  /(?:大概|大约|可能|好像|似乎|应该|差不多|印象中|记得)?(?:初|高)[一二三](?:那)?年?(?:的)?(?:春|夏|秋|冬)(?:天|季)?/,
-  /(?:初中|中学)(?:时|时期|期间|那年|毕业|开学)/,
-  /中考[前后]/,
-];
 
 function createLocalId(fileName: string, index: number): string {
   return `${Date.now()}-${index}-${fileName}-${Math.random().toString(36).slice(2)}`;
@@ -86,18 +78,6 @@ function stripMarkdownFormatting(text: string): string {
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-}
-
-function findTimeExpression(text: string): string | null {
-  for (const pattern of TIME_PATTERNS) {
-    const match = pattern.exec(text);
-    const candidate = match?.[0]?.trim();
-    if (candidate && parseTime(candidate).resolved) {
-      return candidate;
-    }
-  }
-
-  return null;
 }
 
 function looksLikeTitle(line: string): boolean {
@@ -166,14 +146,13 @@ export function analyzeDocument(
     frontMatter.fields.get('日期') ??
     null;
 
-  // A dated signature can be at either end of the essay.
-  lines = lines.filter((line, index) => {
-    if (index >= 18 && index < lines.length - 3) return true;
-    const date = writingDay(/^(?:写于|写作日期|记录于)\s*[:：]?\s*(.+)$/.exec(line.trim())?.[1]);
-    if (!date || (writtenOn && writtenOn !== date)) return true;
-    writtenOn = date;
-    return false;
-  });
+  const inferred = inferDates(frontMatter.content.replace(/^(?:写于|写作日期|记录于)[:：](.+)$/gm, (line, value) => {
+    const day = writingDay(value);
+    if (!day) return line;
+    writtenOn ||= day;
+    return '';
+  }));
+  writtenOn ||= inferred.writtenOn;
   const inspectLimit = Math.min(lines.length, 18);
   const removedLineIndexes = new Set<number>();
   for (let index = 0; index < inspectLimit; index += 1) {
@@ -182,6 +161,11 @@ export function analyzeDocument(
       continue;
     }
 
+    const labeledWritingDay = writingDay(extractLabeledValue(line, ['写于', '写作日期', '记录于']));
+    if (labeledWritingDay) {
+      writtenOn ||= labeledWritingDay;
+      continue;
+    }
     const titleValue = extractLabeledValue(line, ['标题', '题目']);
     if (titleValue) {
       explicitTitle = titleValue;
@@ -214,8 +198,8 @@ export function analyzeDocument(
   lines = lines.filter((_, index) => !removedLineIndexes.has(index));
 
   if (!timeText) {
-    const headText = lines.slice(0, Math.min(lines.length, 20)).join('\n');
-    timeText = findTimeExpression(`${headText}\n${fileName}`);
+    timeText = inferred.timeText || (inferred.choices.length ? null : inferDates(fileName).timeText);
+    if (!timeText && inferred.choices.length) warnings.push('有多个时间，请确认：' + inferred.choices.slice(0, 5).join('、'));
   }
 
   if (!explicitTitle) {
