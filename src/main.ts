@@ -1,6 +1,8 @@
+import { setupTheme, renderActivity } from './workspace';
 import { inferDates } from './time/infer';
 import { promptCard, setupRevisit } from './revisit';
 import './studio.css';
+import './rail.css';
 import { byWritingDate, localDay } from './time/writing-date';
 
 import { bookFileName, renderBookHtml } from './book/render-book';
@@ -308,6 +310,8 @@ function getVisibleMemories(): readonly MemoryEntry[] {
   const term = searchInput.value.trim().toLocaleLowerCase('zh-CN');
   const timeline = getTimelineMemories();
   if (!term) return timeline;
+  const day = /^写于 (\d{4}-\d{2}-\d{2})$/.exec(term)?.[1];
+  if (day) return timeline.filter(memory => memory.writtenOn === day);
   return timeline.filter(
     (memory) =>
       memory.title.toLocaleLowerCase('zh-CN').includes(term) ||
@@ -464,7 +468,7 @@ function createEntryCard(memory: MemoryEntry, position: number, manualMode: bool
   meta.className = 'entry-card__meta';
   const rawTime = document.createElement('span');
   rawTime.className = 'raw-time';
-  rawTime.textContent = memory.timeText + (memory.writtenOn ? ' · 写于 ' + memory.writtenOn : '');
+  rawTime.textContent = memory.timeText + (memory.writtenOn ? '  /  ' + memory.writtenOn : '');
   meta.append(rawTime);
   if (memory.bookGroup) {
     const group = document.createElement('span');
@@ -482,13 +486,24 @@ function createEntryCard(memory: MemoryEntry, position: number, manualMode: bool
   const body = document.createElement('p');
   body.className = 'entry-card__excerpt';
   if (searchTerm) appendHighlightedText(body, excerptAround(memory.body, searchTerm), searchTerm);
+  else body.textContent = memory.body.slice(0, 60);
 
   content.append(top, meta, body);
   card.append(order, dragHandle, content);
   return card;
 }
 
+let activitySource: typeof library.memories | undefined;
 function renderEntryList(): void {
+  if (activitySource !== library.memories) {
+    activitySource = library.memories;
+    renderActivity(library.memories, day => {
+      const filter = '写于 ' + day;
+      searchInput.value = searchInput.value === filter ? '' : filter;
+      renderEntryList();
+      searchInput.focus();
+    });
+  }
   const visible = getVisibleMemories();
   const term = searchInput.value.trim();
   entryList.replaceChildren();
@@ -1019,7 +1034,10 @@ function renderEditorSurface(): void {
   const tools = document.createElement('div');
   tools.className = 'date-tools';
   tools.append(info, rescan);
-  header.append(titleInput, timeRow, tools);
+  const strip = document.createElement('div');
+  strip.className = 'chapter-strip';
+  strip.textContent = memory?.bookGroup || library.book.title || '我的回忆录';
+  header.append(strip, titleInput, timeRow, tools);
 
   const bodyInput = document.createElement('textarea');
   bodyInput.name = 'body';
@@ -2182,5 +2200,6 @@ setupRevisit(() => library.memories, id => {
   searchInput.value = '';
   selectMemory(id);
 });
+setupTheme();
 void initializeStorage();
 
